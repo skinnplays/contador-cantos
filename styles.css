@@ -26,16 +26,16 @@
     --line: #c9dbd7;
     --text: #0c2421;
     --muted: #4d6a65;
-    --brand: #13866f;
+    --brand: #0f7461;
     --brand-ink: #ffffff;
     --accent: #c98a00;
-    --accent-ink: #ffffff;
-    --plus: #13866f;
-    --plus-press: #0d6252;
+    --accent-ink: #2b1d00;
+    --plus: #0f7461;
+    --plus-press: #0a5747;
     --minus: #c9dbd7;
     --danger: #c0392b;
     --warn: #d4380d;
-    --cell-hot: rgba(19, 134, 111, 0.35);
+    --cell-hot: rgba(15, 116, 97, 0.35);
     color-scheme: light;
   }
 }
@@ -293,7 +293,7 @@ button { font: inherit; color: inherit; touch-action: manipulation; }
 .btn.plus.pressed, .btn.plus:active:not(:disabled) { transform: translateY(4px); box-shadow: 0 2px 0 var(--plus-press); background: var(--plus-press); }
 .btn.minus:active:not(:disabled) { filter: brightness(1.25); }
 .plus-big { font-size: clamp(3.5rem, 18vw, 5rem); line-height: 1; }
-.plus-sub { font-size: .9rem; text-transform: uppercase; letter-spacing: 2px; opacity: .8; }
+.plus-sub { font-size: .9rem; text-transform: uppercase; letter-spacing: 2px; opacity: .9; }
 
 .confirm {
   border: 1px solid var(--line); border-radius: 16px; background: var(--surface); color: var(--text);
