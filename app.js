@@ -757,17 +757,25 @@ function openHistory(key) {
       return `<rect class="${r.total === sm[d].best ? 'top' : ''}" x="${x}" y="${Hh - h}" width="${bw * 0.7}" height="${h}" rx="3"/>`
         + `<text x="${x + bw * 0.35}" y="${Hh + 12}" text-anchor="middle">${r.total}</text>`;
     }).join('')}</svg>`;
-  $('histList').innerHTML = rounds.map((r, i) => `
+  // por dia: a de 10 (classificatória) e a de 15 (final) da ave no mesmo dia ficam juntas
+  let i = 0;
+  $('histList').innerHTML = H.byDay(rounds, fmtDate).map((dia) => `
+    <li class="hist-dia"><span>${dia.day}</span>${dia.dez != null && dia.quinze != null
+      ? `<span><b class="num">${dia.dez}</b> nos dez · <b class="num">${dia.quinze}</b> nos quinze</span>` : ''}</li>`
+    + dia.rounds.map((r) => { i++; return `
     <li${r.total === sm[r.durationMin].best ? ' class="top"' : ''}>
       <button type="button" class="hist-abrir" aria-expanded="false" aria-controls="histMin${i}">
-        <span class="hist-data">${fmtDate(r.at)}<small>${r.durationMin} min</small></span>
+        <span class="hist-data">${fmtHora(r.at)}<small>${r.durationMin} min</small></span>
         <b class="num">${r.total}</b>
         <span class="muted hist-v">${r.vistos.length ? `1º visto ${mmss(r.vistos[0])}` : 'sem visto'}</span>
         <span class="hist-seta" aria-hidden="true">▾</span>
       </button>
       <button type="button" class="hist-del" data-id="${escapeHtml(r.id)}" aria-label="Apagar esta roda">✕</button>
-      <div class="minutes hist-minutos" id="histMin${i}" hidden>${minutosDaRoda(r)}</div>
-    </li>`).join('');
+      <div class="hist-det" id="histMin${i}" hidden>
+        <div class="minutes hist-minutos">${minutosDaRoda(r)}</div>
+        <button type="button" class="btn share hist-share" data-id="${escapeHtml(r.id)}">Compartilhar esta roda</button>
+      </div>
+    </li>`; }).join('')).join('');
   // "Contar esta ave" só faz sentido se não for a ave que já está no contador
   $('histUsar').hidden = H.birdKey(s.bird) === key && !s.finished;
   showHistDlg('ave');
@@ -785,7 +793,48 @@ function minutosDaRoda(r) {
   return Array.from({ length: r.durationMin }, (_, i) => `<div class="cell"><span class="heat" style="height:${((pm[i] ?? 0) / max) * 100}%"></span>`
     + `${vPorMin[i] ? `<span class="v">${vPorMin[i].join(' ')}</span>` : ''}<span class="m">${i + 1}º min</span><span class="c">${pm[i] ?? 0}</span></div>`).join('');
 }
+const fmtHora = (t) => new Date(t).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+const nosDezQuinze = (dez, quinze) => [dez != null && `${dez} nos dez`, quinze != null && `${quinze} nos quinze`].filter(Boolean).join(' · ');
+const RODAPE = 'Marcado com o Contador Strike: https://contadorstrike.app';
+// compartilha só texto (WhatsApp etc.); sem compartilhar no aparelho, copia
+async function compartilharTexto(btn, text, evento) {
+  try {
+    if (navigator.share) { await navigator.share({ text }); track(`${evento}-texto`); return; }
+    await navigator.clipboard.writeText(text);
+    track(`${evento}-copiado`);
+    const antes = btn.textContent; btn.textContent = 'Copiado! Cole no WhatsApp';
+    setTimeout(() => { btn.textContent = antes; }, 2500);
+  } catch { /* cancelado */ }
+}
+function textoDaRoda(r) {
+  const sp = currentSpecies();
+  const dia = H.byDay(H.roundsByKey(hist, r.key), fmtDate).find((d) => d.rounds.includes(r));
+  const placar = r.durationMin === 15 && dia?.dez != null ? nosDezQuinze(dia.dez, r.total) : `${r.total} cantos em ${r.durationMin} minutos`;
+  const pm = r.perMinute || [];
+  return [`🔥 ${sp ? sp + ' ' : ''}${r.bird}: ${placar}`, `📅 ${new Date(r.at).toLocaleDateString('pt-BR')} às ${fmtHora(r.at)}`,
+    `⏱️ Minuto a minuto: ${pm.join(' · ')}`,
+    r.vistos.length ? `👀 Vistos: ${r.vistos.map((ms, k) => `V${k + 1} ${mmss(ms)}`).join(' · ')}` : '', RODAPE].filter(Boolean).join('\n');
+}
+function textoDoHistorico(rounds) {
+  const sp = currentSpecies();
+  const sm = H.summary(rounds);
+  const tem = (m, f) => (sm[m] ? sm[m][f] : null);
+  const dias = H.byDay(rounds, fmtDate).slice(0, 10).map((d) => `• ${d.day}: ${nosDezQuinze(d.dez, d.quinze)}`);
+  return [`📒 Histórico de ${rounds[0].bird}${sp ? ` (${sp})` : ''}`,
+    `🏆 Recorde: ${nosDezQuinze(tem(10, 'best'), tem(15, 'best'))}`, `📊 Média: ${nosDezQuinze(tem(10, 'avg'), tem(15, 'avg'))}`,
+    '', ...dias, '', RODAPE].join('\n');
+}
+$('histShare').addEventListener('click', (e) => {
+  const rounds = H.roundsByKey(hist, histAtual);
+  if (rounds.length) compartilharTexto(e.currentTarget, textoDoHistorico(rounds), 'historico-compartilhar');
+});
 $('histList').addEventListener('click', (e) => {
+  const sh = e.target.closest('.hist-share');
+  if (sh) {
+    const r = hist.rounds.find((x) => x.id === sh.dataset.id);
+    if (r) compartilharTexto(sh, textoDaRoda(r), 'historico-roda-compartilhar');
+    return;
+  }
   const ab = e.target.closest('.hist-abrir');
   if (ab) {
     const aberto = ab.getAttribute('aria-expanded') === 'true';

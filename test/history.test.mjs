@@ -69,3 +69,10 @@ test('histórico estragado vira vazio, e apagar funciona', () => {
   assert.deepEqual(H.knownBirds(h), ['Xerife', 'Rajada']);
   assert.equal(H.removeBird(h, 'rajada').rounds.length, 1);
 });
+
+test('agrupa por dia: a de 10 e a de 15 da mesma ave no mesmo dia viram dez-quinze', () => {
+  const dia = (at) => String(Math.floor(at / 100));
+  const rs = [rodada('Rajada', 70, 101, 10), rodada('Rajada', 150, 105, 15), rodada('Rajada', 60, 201, 10)];
+  const d = H.byDay(rs, dia);
+  assert.deepEqual(d.map((x) => [x.day, x.dez, x.quinze, x.rounds.length]), [['2', 60, null, 1], ['1', 70, 150, 2]]);
+});

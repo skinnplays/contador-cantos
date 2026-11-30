@@ -111,3 +111,21 @@ export function compare(rounds, r) {
   if (r.total > prev.best) return { kind: 'record', before: prev.best };
   return { kind: 'avg', diff: r.total - prev.avg, avg: prev.avg };
 }
+
+/**
+ * Rodas agrupadas por dia (mais novo primeiro). No mesmo dia a ave costuma fazer a de 10 (classificatória)
+ * e, se passar, a de 15 (final): `dez` e `quinze` = maior total de cada tempo naquele dia (null = não fez).
+ * `dayOf(at)` devolve o dia (ex.: data local), para os testes não dependerem do fuso.
+ */
+export function byDay(rounds, dayOf) {
+  const dias = new Map();
+  for (const r of [...rounds].sort((a, b) => b.at - a.at)) {
+    const k = dayOf(r.at);
+    const d = dias.get(k) ?? { day: k, dez: null, quinze: null, rounds: [] };
+    d.rounds.push(r);
+    const campo = r.durationMin === 10 ? 'dez' : 'quinze';
+    d[campo] = Math.max(d[campo] ?? 0, r.total);
+    dias.set(k, d);
+  }
+  return [...dias.values()];
+}
