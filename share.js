@@ -226,3 +226,128 @@ export function canvasToFile(canvas, name = 'contador-strike-arte.jpg') {
       'image/jpeg', 0.92);
   });
 }
+
+// ---------- imagens "ficha" do histórico (cores do app, sem arte) ----------
+const C = { bg: '#0b1f1d', surface: '#12302d', line: '#2a5651', text: '#f1f7f5', muted: '#9dbdb7',
+  brand: '#2bb39a', hot: 'rgba(43,179,154,0.55)', accent: '#f2c14e', accentInk: '#2b1d00' };
+const FW = 1080;
+
+function rr(ctx, x, y, w, h, r, fill, stroke) {
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(x, y, w, h, r); else ctx.rect(x, y, w, h);
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke) { ctx.lineWidth = 3; ctx.strokeStyle = stroke; ctx.stroke(); }
+}
+function txt(ctx, s, x, y, font, color, align = 'left', maxW) {
+  ctx.font = font; ctx.fillStyle = color; ctx.textAlign = align;
+  ctx.fillText(String(s), x, y, maxW);
+}
+function loadImg(src) {
+  return new Promise((res) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = src; });
+}
+// desenha num canvas alto e corta na altura usada
+async function ficha(draw) {
+  await loadFont();
+  const logo = await loadImg('icon-192.png');
+  const c = document.createElement('canvas');
+  c.width = FW; c.height = 3000;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = C.bg; ctx.fillRect(0, 0, FW, c.height);
+  const fim = draw(ctx, logo);
+  const out = document.createElement('canvas');
+  out.width = FW; out.height = fim + 96;
+  const o = out.getContext('2d');
+  o.drawImage(c, 0, 0);
+  o.fillStyle = C.surface; o.fillRect(0, fim + 20, FW, 76);
+  txt(o, 'Marcado com o Contador Strike  •  contadorstrike.app', FW / 2, fim + 70, `600 30px ${BODY}`, C.muted, 'center');
+  return out;
+}
+function cabecalho(ctx, logo, linha, nome, especie) {
+  if (logo) ctx.drawImage(logo, 60, 56, 96, 96);
+  txt(ctx, linha, 180, 92, `600 32px ${BODY}`, C.muted);
+  txt(ctx, nome, 180, 150, `800 56px ${BODY}`, C.text, 'left', FW - 240);
+  if (especie) txt(ctx, especie, FW - 60, 92, `600 32px ${BODY}`, C.accent, 'right');
+  return 200;
+}
+
+/**
+ * @param {{bird:string, especie?:string, total:number,
+ *          resumo:{[min:number]:{best:number, avg:number, count:number}},
+ *          dias:{date:string, dez:number|null, quinze:number|null}[]}} d
+ */
+export function renderHistoryCard(d) {
+  return ficha((ctx, logo) => {
+    let y = cabecalho(ctx, logo, `Histórico • ${d.total} ${d.total === 1 ? 'roda' : 'rodas'}`, d.bird, d.especie);
+    const tempos = [10, 15].filter((m) => d.resumo[m]);
+    const w = (FW - 120 - 30 * (tempos.length - 1)) / tempos.length;
+    tempos.forEach((m, i) => {
+      const x = 60 + i * (w + 30), r = d.resumo[m];
+      rr(ctx, x, y, w, 210, 28, C.surface);
+      txt(ctx, `${m === 10 ? 'Nos dez' : 'Nos quinze'} • ${r.count} ${r.count === 1 ? 'roda' : 'rodas'}`, x + 34, y + 58, `600 32px ${BODY}`, C.muted);
+      txt(ctx, r.best, x + 34, y + 150, `96px ${DISPLAY}`, C.accent);
+      txt(ctx, r.avg, x + w * 0.55, y + 150, `96px ${DISPLAY}`, C.text);
+      txt(ctx, 'recorde', x + 34, y + 190, `500 28px ${BODY}`, C.muted);
+      txt(ctx, 'média', x + w * 0.55, y + 190, `500 28px ${BODY}`, C.muted);
+    });
+    y += 270;
+    txt(ctx, 'Dia', 80, y, `700 30px ${BODY}`, C.muted);
+    txt(ctx, 'Nos dez', 640, y, `700 30px ${BODY}`, C.muted, 'center');
+    txt(ctx, 'Nos quinze', 900, y, `700 30px ${BODY}`, C.muted, 'center');
+    y += 24;
+    for (const dia of d.dias.slice(0, 12)) {
+      ctx.fillStyle = C.line; ctx.fillRect(60, y, FW - 120, 2);
+      txt(ctx, dia.date, 80, y + 66, `600 40px ${BODY}`, C.text);
+      txt(ctx, dia.dez ?? '–', 640, y + 72, `64px ${DISPLAY}`, dia.dez == null ? C.muted : C.text, 'center');
+      txt(ctx, dia.quinze ?? '–', 900, y + 72, `64px ${DISPLAY}`, dia.quinze == null ? C.muted : C.text, 'center');
+      y += 100;
+    }
+    return y + 20;
+  });
+}
+
+/**
+ * @param {{bird:string, especie?:string, quando:string, durationMin:number, total:number, dez:number|null,
+ *          perMinute:number[], vistos:{n:number, min:number, hora:string}[]}} d
+ */
+export function renderRoundCard(d) {
+  return ficha((ctx, logo) => {
+    let y = cabecalho(ctx, logo, `${d.quando} • roda de ${d.durationMin} min`, d.bird, d.especie);
+    rr(ctx, 60, y, FW - 120, 220, 28, C.surface);
+    if (d.dez != null) {
+      txt(ctx, d.dez, 300, y + 140, `130px ${DISPLAY}`, C.text, 'center');
+      txt(ctx, d.total, 780, y + 140, `130px ${DISPLAY}`, C.accent, 'center');
+      txt(ctx, 'nos dez', 300, y + 190, `600 32px ${BODY}`, C.muted, 'center');
+      txt(ctx, 'nos quinze', 780, y + 190, `600 32px ${BODY}`, C.muted, 'center');
+    } else {
+      txt(ctx, d.total, FW / 2, y + 140, `130px ${DISPLAY}`, C.accent, 'center');
+      txt(ctx, `cantos em ${d.durationMin} minutos`, FW / 2, y + 190, `600 32px ${BODY}`, C.muted, 'center');
+    }
+    y += 270;
+    txt(ctx, 'Minuto a minuto', 60, y, `700 34px ${BODY}`, C.text);
+    y += 30;
+    const pm = d.perMinute, max = Math.max(1, ...pm), gap = 16, cw = (FW - 120 - gap * 4) / 5, ch = 150;
+    const vPorMin = {};
+    for (const v of d.vistos) (vPorMin[v.min] ??= []).push(`V${v.n}`);
+    pm.forEach((n, i) => {
+      const x = 60 + (i % 5) * (cw + gap), cy = y + Math.floor(i / 5) * (ch + gap);
+      rr(ctx, x, cy, cw, ch, 20, C.surface, C.line);
+      ctx.save(); ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(x, cy, cw, ch, 20); else ctx.rect(x, cy, cw, ch);
+      ctx.clip(); const h = (n / max) * ch; ctx.fillStyle = C.hot; ctx.fillRect(x, cy + ch - h, cw, h); ctx.restore();
+      txt(ctx, `${i + 1}º min`, x + cw / 2, cy + 44, `600 28px ${BODY}`, C.muted, 'center');
+      txt(ctx, n, x + cw / 2, cy + 112, `60px ${DISPLAY}`, C.text, 'center');
+      if (vPorMin[i]) {
+        const t = vPorMin[i].join(' ');
+        ctx.font = `800 24px ${BODY}`; const tw = ctx.measureText(t).width + 16;
+        rr(ctx, x + cw - tw - 8, cy + ch - 42, tw, 34, 8, C.accent);
+        txt(ctx, t, x + cw - tw / 2 - 8, cy + ch - 17, `800 24px ${BODY}`, C.accentInk, 'center');
+      }
+    });
+    y += Math.ceil(pm.length / 5) * (ch + gap) + 40;
+    if (d.vistos.length) {
+      txt(ctx, `Vistos: ${d.vistos.map((v) => `V${v.n} ${v.hora}`).join('   ')}`, 60, y, `600 32px ${BODY}`, C.muted, 'left', FW - 120);
+      y += 30;
+    }
+    return y;
+  });
+}

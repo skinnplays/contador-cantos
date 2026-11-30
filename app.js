@@ -1,7 +1,7 @@
 import * as L from './logic.js';
 import * as H from './history.js';
 import { pickOffer, tierFor, SPECIES } from './offers.js';
-import { renderArt, canvasToFile } from './share.js';
+import { renderArt, renderHistoryCard, renderRoundCard, canvasToFile } from './share.js';
 import { ilu } from './install-art.js';
 import { startTour, tourSeen, isTourOpen } from './tour.js';
 
@@ -797,14 +797,38 @@ const fmtHora = (t) => new Date(t).toLocaleTimeString('pt-BR', { hour: '2-digit'
 const nosDezQuinze = (dez, quinze) => [dez != null && `${dez} nos dez`, quinze != null && `${quinze} nos quinze`].filter(Boolean).join(' · ');
 const RODAPE = 'Marcado com o Contador Strike: https://contadorstrike.app';
 // compartilha só texto (WhatsApp etc.); sem compartilhar no aparelho, copia
-async function compartilharTexto(btn, text, evento) {
+// compartilha a imagem (ficha) com o texto junto; sem imagem no aparelho, manda só o texto; no computador, baixa a imagem e copia o texto
+let compartilhando = false;
+async function compartilhar(btn, gerar, text, evento) {
+  if (compartilhando) return;
+  compartilhando = true;
+  const antes = btn.textContent;
+  let file = null;
+  try { file = await canvasToFile(await gerar(), 'contador-strike-historico.jpg'); } catch { /* sem imagem */ }
   try {
-    if (navigator.share) { await navigator.share({ text }); track(`${evento}-texto`); return; }
-    await navigator.clipboard.writeText(text);
-    track(`${evento}-copiado`);
-    const antes = btn.textContent; btn.textContent = 'Copiado! Cole no WhatsApp';
-    setTimeout(() => { btn.textContent = antes; }, 2500);
-  } catch { /* cancelado */ }
+    if (file && navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file], text }); track(`${evento}-imagem`); }
+    else if (navigator.share) { await navigator.share({ text }); track(`${evento}-texto`); }
+    else {
+      if (file) downloadFile(file);
+      await navigator.clipboard?.writeText(text);
+      track(`${evento}-download`);
+      btn.textContent = 'Imagem baixada e texto copiado';
+      setTimeout(() => { btn.textContent = antes; }, 2500);
+    }
+  } catch (err) {
+    if (err?.name !== 'AbortError' && file) downloadFile(file);
+  } finally { compartilhando = false; }
+}
+const vistosDaRoda = (r) => r.vistos.map((ms, k) => ({ n: k + 1, min: Math.min(Math.floor(ms / 60000), r.durationMin - 1), hora: mmss(ms) }));
+function fichaDaRoda(r) {
+  const dia = H.byDay(H.roundsByKey(hist, r.key), fmtDate).find((d) => d.rounds.includes(r));
+  return renderRoundCard({ bird: r.bird, especie: currentSpecies(), quando: `${new Date(r.at).toLocaleDateString('pt-BR')} às ${fmtHora(r.at)}`,
+    durationMin: r.durationMin, total: r.total, dez: r.durationMin === 15 ? dia?.dez ?? null : null,
+    perMinute: r.perMinute || [], vistos: vistosDaRoda(r) });
+}
+function fichaDoHistorico(rounds) {
+  return renderHistoryCard({ bird: rounds[0].bird, especie: currentSpecies(), total: rounds.length, resumo: H.summary(rounds),
+    dias: H.byDay(rounds, fmtDate).map((d) => ({ date: d.day, dez: d.dez, quinze: d.quinze })) });
 }
 function textoDaRoda(r) {
   const sp = currentSpecies();
@@ -826,13 +850,13 @@ function textoDoHistorico(rounds) {
 }
 $('histShare').addEventListener('click', (e) => {
   const rounds = H.roundsByKey(hist, histAtual);
-  if (rounds.length) compartilharTexto(e.currentTarget, textoDoHistorico(rounds), 'historico-compartilhar');
+  if (rounds.length) compartilhar(e.currentTarget, () => fichaDoHistorico(rounds), textoDoHistorico(rounds), 'historico-compartilhar');
 });
 $('histList').addEventListener('click', (e) => {
   const sh = e.target.closest('.hist-share');
   if (sh) {
     const r = hist.rounds.find((x) => x.id === sh.dataset.id);
-    if (r) compartilharTexto(sh, textoDaRoda(r), 'historico-roda-compartilhar');
+    if (r) compartilhar(sh, () => fichaDaRoda(r), textoDaRoda(r), 'historico-roda-compartilhar');
     return;
   }
   const ab = e.target.closest('.hist-abrir');
