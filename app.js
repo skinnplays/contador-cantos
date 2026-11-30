@@ -834,10 +834,8 @@ function textoDaRoda(r) {
   const sp = currentSpecies();
   const dia = H.byDay(H.roundsByKey(hist, r.key), fmtDate).find((d) => d.rounds.includes(r));
   const placar = r.durationMin === 15 && dia?.dez != null ? nosDezQuinze(dia.dez, r.total) : `${r.total} cantos em ${r.durationMin} minutos`;
-  const pm = r.perMinute || [];
   return [`🔥 ${sp ? sp + ' ' : ''}${r.bird}: ${placar}`, `📅 ${new Date(r.at).toLocaleDateString('pt-BR')} às ${fmtHora(r.at)}`,
-    `⏱️ Minuto a minuto: ${pm.join(' · ')}`,
-    r.vistos.length ? `👀 Vistos: ${r.vistos.map((ms, k) => `V${k + 1} ${mmss(ms)}`).join(' · ')}` : '', RODAPE].filter(Boolean).join('\n');
+    RODAPE].join('\n');
 }
 function textoDoHistorico(rounds) {
   const sp = currentSpecies();
