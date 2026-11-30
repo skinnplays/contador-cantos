@@ -757,12 +757,16 @@ function openHistory(key) {
       return `<rect class="${r.total === sm[d].best ? 'top' : ''}" x="${x}" y="${Hh - h}" width="${bw * 0.7}" height="${h}" rx="3"/>`
         + `<text x="${x + bw * 0.35}" y="${Hh + 12}" text-anchor="middle">${r.total}</text>`;
     }).join('')}</svg>`;
-  $('histList').innerHTML = rounds.map((r) => `
+  $('histList').innerHTML = rounds.map((r, i) => `
     <li${r.total === sm[r.durationMin].best ? ' class="top"' : ''}>
-      <span class="hist-data">${fmtDate(r.at)}<small>${r.durationMin} min</small></span>
-      <b class="num">${r.total}</b>
-      <span class="muted hist-v">${r.vistos.length ? `1º visto ${mmss(r.vistos[0])}` : 'sem visto'}</span>
+      <button type="button" class="hist-abrir" aria-expanded="false" aria-controls="histMin${i}">
+        <span class="hist-data">${fmtDate(r.at)}<small>${r.durationMin} min</small></span>
+        <b class="num">${r.total}</b>
+        <span class="muted hist-v">${r.vistos.length ? `1º visto ${mmss(r.vistos[0])}` : 'sem visto'}</span>
+        <span class="hist-seta" aria-hidden="true">▾</span>
+      </button>
       <button type="button" class="hist-del" data-id="${escapeHtml(r.id)}" aria-label="Apagar esta roda">✕</button>
+      <div class="minutes hist-minutos" id="histMin${i}" hidden>${minutosDaRoda(r)}</div>
     </li>`).join('');
   // "Contar esta ave" só faz sentido se não for a ave que já está no contador
   $('histUsar').hidden = H.birdKey(s.bird) === key && !s.finished;
@@ -772,7 +776,24 @@ $('histBtn').addEventListener('click', openBirdList);
 histChip.addEventListener('click', () => openHistory(H.birdKey(s.bird)));
 $('histAves').addEventListener('click', (e) => { const b = e.target.closest('.hist-ave'); if (b) openHistory(b.dataset.key); });
 $('histVoltar').addEventListener('click', openBirdList);
+// grade "minuto a minuto" de uma roda salva (igual à da tela do contador)
+function minutosDaRoda(r) {
+  const pm = r.perMinute || [];
+  const max = Math.max(1, ...pm);
+  const vPorMin = {};
+  r.vistos.forEach((ms, k) => (vPorMin[Math.min(Math.floor(ms / 60000), r.durationMin - 1)] ??= []).push(`V${k + 1}`));
+  return Array.from({ length: r.durationMin }, (_, i) => `<div class="cell"><span class="heat" style="height:${((pm[i] ?? 0) / max) * 100}%"></span>`
+    + `${vPorMin[i] ? `<span class="v">${vPorMin[i].join(' ')}</span>` : ''}<span class="m">${i + 1}º min</span><span class="c">${pm[i] ?? 0}</span></div>`).join('');
+}
 $('histList').addEventListener('click', (e) => {
+  const ab = e.target.closest('.hist-abrir');
+  if (ab) {
+    const aberto = ab.getAttribute('aria-expanded') === 'true';
+    ab.setAttribute('aria-expanded', String(!aberto));
+    $(ab.getAttribute('aria-controls')).hidden = aberto;
+    if (!aberto) track('historico-minutos');
+    return;
+  }
   const b = e.target.closest('.hist-del'); if (!b) return;
   if (!confirm('Apagar esta roda do histórico?')) return;
   hist = H.removeRound(hist, b.dataset.id); saveHist(); render();

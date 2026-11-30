@@ -582,14 +582,22 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
 .hist-chart rect { fill: var(--brand); opacity: .75; }
 .hist-chart rect.top { fill: var(--accent); opacity: 1; }
 .hist-chart text { fill: var(--muted); font-size: 9px; font-family: system-ui, sans-serif; }
-.hist-list { list-style: none; margin: 0 0 10px; padding: 0; max-height: calc(30 * var(--dvh)); overflow-y: auto; border-top: 1px solid var(--line); }
-.hist-list li { display: grid; grid-template-columns: 4.6em 4.4em 1fr 36px; align-items: center; gap: 8px; padding: 6px 2px; border-bottom: 1px solid var(--line); font-size: .9rem; }
+.hist-list { list-style: none; margin: 0 0 10px; padding: 0; max-height: calc(45 * var(--dvh)); overflow-y: auto; border-top: 1px solid var(--line); }
+.hist-list li { display: grid; grid-template-columns: 1fr 36px; align-items: center; gap: 4px 8px; padding: 6px 2px; border-bottom: 1px solid var(--line); font-size: .9rem; }
 .hist-list li.top b { color: var(--accent); }
 .hist-list li.top b::after { content: ' 🏆'; font-size: .75em; }
 .hist-data small { display: block; color: var(--muted); font-size: .72rem; }
 .hist-list b { font-size: 1.15rem; text-align: right; white-space: nowrap; }
 .hist-v { font-size: .78rem; }
 .hist-del { width: 36px; height: 36px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); font-size: .95rem; cursor: pointer; }
+.hist-abrir { display: grid; grid-template-columns: 4.6em 4.4em 1fr 1em; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.hist-seta { color: var(--muted); transition: transform .15s; }
+.hist-abrir[aria-expanded="true"] .hist-seta { transform: rotate(180deg); }
+.hist-minutos { grid-column: 1 / -1; margin: 4px 0 6px; gap: 5px; }
+.hist-minutos[hidden] { display: none; }
+.hist-minutos .cell { padding: 3px 0 4px; }
+.hist-minutos .cell .m { font-size: .62rem; }
+.hist-minutos .cell .c { font-size: 1rem; }
 .hist-nota { font-size: .78rem; color: var(--muted); margin-bottom: 10px !important; }
 .hist-btn { display: grid; place-items: center; }
 .hist-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
