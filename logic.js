@@ -7,13 +7,19 @@ export const DURATIONS = [10, 15];
 
 export const VISTO_STEPS = [50, 60];
 
-export function createSession(durationMin = 15, bird = '', vistoStep = 50) {
-  return { durationMin, bird, vistoStep, events: [], elapsedBefore: 0, startedAt: null, finished: false };
+// Contagem parcial: tempo livre de 1 a 3 minutos, de 15 em 15 segundos. Não vai para o histórico.
+export const PARCIAL = { min: 1, max: 3, step: 0.25 };
+export const isParcialDuration = (d) =>
+  Number.isFinite(d) && d >= PARCIAL.min && d <= PARCIAL.max && Number.isInteger(d / PARCIAL.step);
+
+export function createSession(durationMin = 15, bird = '', vistoStep = 50, parcial = false) {
+  return { durationMin, bird, vistoStep, parcial, events: [], elapsedBefore: 0, startedAt: null, finished: false };
 }
 
 export function isValid(o) {
   return !!o && typeof o === 'object'
-    && DURATIONS.includes(o.durationMin)
+    && (o.parcial === true ? isParcialDuration(o.durationMin)
+      : (o.parcial === undefined || o.parcial === false) && DURATIONS.includes(o.durationMin))
     && (o.vistoStep === undefined || VISTO_STEPS.includes(o.vistoStep))
     && typeof o.bird === 'string'
     && Array.isArray(o.events) && o.events.every((e) => Number.isFinite(e) && e >= 0)
@@ -63,8 +69,21 @@ export function removeCanto(s) {
 
 export function setDuration(s, durationMin) {
   if (!DURATIONS.includes(durationMin) || hasStarted(s)) return s;
-  return { ...s, durationMin };
+  return { ...s, durationMin, parcial: false };
 }
+
+export function setParcial(s, durationMin) {
+  if (!isParcialDuration(durationMin) || hasStarted(s)) return s;
+  return { ...s, durationMin, parcial: true };
+}
+
+// Mesma ave, mesmo tempo e mesmo modo, zerada (botões "Nova roda" e "Zerar").
+export function renew(s, bird = s.bird) {
+  return createSession(s.durationMin, bird, s.vistoStep, s.parcial === true);
+}
+
+// Colunas do "por minuto": uma parcial de 2:30 tem 3 (a última com 30 s).
+export const minuteCount = (s) => Math.ceil(s.durationMin);
 
 // Sessões salvas antes dos vistos existirem não têm vistoStep.
 export function normalize(o) {
@@ -99,11 +118,11 @@ export function setBird(s, bird) {
 }
 
 export function minuteIndex(s, ms) {
-  return Math.min(Math.floor(ms / MS_MIN), s.durationMin - 1);
+  return Math.min(Math.floor(ms / MS_MIN), minuteCount(s) - 1);
 }
 
 export function perMinute(s) {
-  const arr = new Array(s.durationMin).fill(0);
+  const arr = new Array(minuteCount(s)).fill(0);
   for (const e of s.events) arr[minuteIndex(s, e)] += 1;
   return arr;
 }

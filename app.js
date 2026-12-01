@@ -14,7 +14,7 @@ const el = {
   forecastLabel: $('forecastLabel'), avgCard: $('avgCard'), forecastCard: $('forecastCard'),
   minutes: $('minutes'), startPause: $('startPause'), reset: $('reset'),
   minus: $('minus'), plus: $('plus'), confirm: $('confirm'),
-  durations: [...document.querySelectorAll('.duration button')],
+  durations: [...document.querySelectorAll('.duration button[data-min]')], parcialBtn: $('parcialBtn'),
   vistoSteps: [...document.querySelectorAll('.visto-step button')],
   vistoList: $('vistoList'), toast: $('toast'), toastTitle: $('toastTitle'), toastText: $('toastText'),
   install: $('install'), iosHelp: $('iosHelp'), swap: $('swap'),
@@ -66,7 +66,7 @@ function save() {
 function update(next) {
   if (next === s) return;
   // salva no histórico quando a roda acaba, ou quando o nome é digitado/corrigido depois de acabar
-  const saveRound = next.finished && (!s.finished || next.bird !== s.bird);
+  const saveRound = !next.parcial && next.finished && (!s.finished || next.bird !== s.bird);
   s = next;
   save();
   if (saveRound) recordRound();
@@ -544,7 +544,7 @@ el.confirm.addEventListener('close', () => {
   if (el.confirm.returnValue !== 'ok') return;
   warnedLastMinute = false;
   el.toast.hidden = true;
-  update(L.createSession(s.durationMin, s.bird, s.vistoStep));
+  update(L.renew(s));
 });
 
 // pointerdown responde na hora (sem esperar o "click"), importante para contar rápido.
@@ -557,6 +557,43 @@ el.minus.addEventListener('contextmenu', (e) => e.preventDefault());
 el.startPause.addEventListener('click', startPause);
 el.reset.addEventListener('click', reset);
 el.durations.forEach((b) => b.addEventListener('click', () => update(L.setDuration(s, Number(b.dataset.min)))));
+
+// ---------- contagem parcial (1 a 3 min, de 15 em 15 s; não vai para o histórico) ----------
+const PARCIAL_KEY = 'contador-cantos.parcial-min';
+const parcialDlg = $('parcialDlg');
+const parcialRange = $('parcialRange');
+const parcialValor = $('parcialValor');
+const fmtDur = (min) => { const t = Math.round(min * 60); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
+let parcialMin = 2;
+try { const v = Number(localStorage.getItem(PARCIAL_KEY)); if (L.isParcialDuration(v)) parcialMin = v; } catch { /* sem armazenamento */ }
+function showParcial() {
+  parcialValor.textContent = fmtDur(parcialMin);
+  parcialRange.value = String(parcialMin);
+  $('parcialMenos').disabled = parcialMin <= L.PARCIAL.min;
+  $('parcialMais').disabled = parcialMin >= L.PARCIAL.max;
+}
+function stepParcial(d) {
+  parcialMin = Math.min(L.PARCIAL.max, Math.max(L.PARCIAL.min, parcialMin + d * L.PARCIAL.step));
+  showParcial();
+}
+el.parcialBtn.addEventListener('click', () => {
+  if (L.hasStarted(s)) return;
+  if (s.parcial) parcialMin = s.durationMin;
+  showParcial();
+  parcialDlg.returnValue = '';
+  parcialDlg.showModal();
+  track('parcial-aberta');
+});
+$('parcialMenos').addEventListener('click', () => stepParcial(-1));
+$('parcialMais').addEventListener('click', () => stepParcial(1));
+parcialRange.addEventListener('input', () => { parcialMin = Number(parcialRange.value); showParcial(); });
+parcialDlg.addEventListener('close', () => {
+  if (parcialDlg.returnValue !== 'ok') return;
+  try { localStorage.setItem(PARCIAL_KEY, String(parcialMin)); } catch { /* sem armazenamento */ }
+  warnedLastMinute = false;
+  update(L.setParcial(s, parcialMin));
+  track('parcial-escolhida');
+});
 el.vistoSteps.forEach((b) => b.addEventListener('click', () => update(L.setVistoStep(s, Number(b.dataset.step)))));
 el.bird.value = s.bird;
 el.bird.addEventListener('input', () => update(L.setBird(s, el.bird.value)));
@@ -564,7 +601,7 @@ el.bird.addEventListener('keydown', (e) => { if (e.key === 'Enter') el.bird.blur
 
 // Teclado ou controle Bluetooth (passador de slides), se alguém usar.
 document.addEventListener('keydown', (e) => {
-  if (e.target === el.bird || isTourOpen() || el.confirm.open || el.iosHelp.open || histDlg?.open || offerDlg.open || pushDlg.open || artDlg.open || e.repeat) return;
+  if (e.target === el.bird || isTourOpen() || parcialDlg.open || el.confirm.open || el.iosHelp.open || histDlg?.open || offerDlg.open || pushDlg.open || artDlg.open || e.repeat) return;
   if ([' ', 'Enter', 'ArrowUp', 'ArrowRight', 'PageDown', '+'].includes(e.key)) { e.preventDefault(); plus(); }
   else if (['Backspace', 'ArrowDown', 'ArrowLeft', 'PageUp', '-'].includes(e.key)) { e.preventDefault(); minus(); }
 });
@@ -576,13 +613,14 @@ const fmtAvg = (v) => (v === null ? '—' : v.toLocaleString('pt-BR', { minimumF
 let builtFor = 0;
 function buildMinutes() {
   el.minutes.innerHTML = '';
-  for (let i = 0; i < s.durationMin; i++) {
+  for (let i = 0; i < L.minuteCount(s); i++) {
     const c = document.createElement('div');
     c.className = 'cell';
     c.innerHTML = `<span class="heat"></span><span class="v" hidden></span><span class="m">${i + 1}º min</span><span class="c">0</span>`;
     el.minutes.append(c);
   }
   builtFor = s.durationMin;
+  el.minutes.classList.toggle('parcial', !!s.parcial);
 }
 
 let vistoKey = '';
@@ -612,9 +650,11 @@ function render() {
   el.bar.style.width = `${(elapsed / durMs) * 100}%`;
   el.timerCard.classList.toggle('warn', running && remainingSec <= 10);
   el.timerCard.classList.toggle('done', s.finished);
-  el.status.textContent = s.finished ? 'Tempo encerrado — resultado final'
-    : running ? `Contando · ${cur + 1}º minuto de ${s.durationMin}`
-    : started ? 'Pausado' : 'Toque em +1 ou Iniciar para começar';
+  const modo = s.parcial ? `Parcial de ${fmtDur(s.durationMin)}` : '';
+  el.status.textContent = s.finished ? (s.parcial ? `${modo} encerrada — resultado` : 'Tempo encerrado — resultado final')
+    : running ? (s.parcial ? `${modo} · ${cur + 1}º minuto` : `Contando · ${cur + 1}º minuto de ${s.durationMin}`)
+    : started ? (s.parcial ? `${modo} · pausada` : 'Pausado')
+    : s.parcial ? `${modo} · toque em +1 ou Iniciar` : 'Toque em +1 ou Iniciar para começar';
 
   const st = L.stats(s, now);
   el.total.textContent = st.total;
@@ -643,17 +683,21 @@ function render() {
     cell.classList.toggle('future', !reached || (!started && i === 0));
   });
 
-  el.startPause.textContent = s.finished ? 'Nova roda' : running ? 'Pausar' : started ? 'Continuar' : 'Iniciar';
+  el.startPause.textContent = s.finished ? (s.parcial ? 'Nova parcial' : 'Nova roda') : running ? 'Pausar' : started ? 'Continuar' : 'Iniciar';
   el.forecastLabel.textContent = s.finished ? 'Resultado' : 'Previsão';
   el.plus.disabled = s.finished;
   el.minus.disabled = s.events.length === 0;
   el.reset.disabled = !started;
   el.reset.hidden = s.finished;
-  shareBtn.hidden = !s.finished;
+  shareBtn.hidden = !s.finished || !!s.parcial;
   el.durations.forEach((b) => {
-    b.setAttribute('aria-checked', String(Number(b.dataset.min) === s.durationMin));
+    b.setAttribute('aria-checked', String(!s.parcial && Number(b.dataset.min) === s.durationMin));
     b.disabled = started;
   });
+  el.parcialBtn.setAttribute('aria-checked', String(!!s.parcial));
+  el.parcialBtn.disabled = started;
+  el.parcialBtn.textContent = s.parcial ? fmtDur(s.durationMin) : 'Parcial';
+  el.parcialBtn.setAttribute('aria-label', s.parcial ? `Contagem parcial de ${fmtDur(s.durationMin)}` : 'Contagem parcial');
   renderHistChip();
 }
 
@@ -665,6 +709,7 @@ function saveHist() {
   fillBirdNames();
 }
 function recordRound() {
+  if (s.parcial) return; // parcial não vai para o histórico
   const r = H.roundFromSession(s, Date.now(), L.perMinute(s), L.vistos(s));
   const next = H.upsertRound(hist, r);
   if (next === hist) return;
@@ -882,7 +927,7 @@ $('histUsar').addEventListener('click', () => {
   if (!nome) return;
   track('historico-contar-ave');
   // roda encerrada: já prepara uma roda nova com esta ave; antes ou durante a roda: só troca o nome
-  update(s.finished ? L.createSession(s.durationMin, nome, s.vistoStep) : L.setBird(s, nome));
+  update(s.finished ? L.renew(s, nome) : L.setBird(s, nome));
   el.bird.value = s.bird;
   histDlg.close();
 });
@@ -1176,8 +1221,8 @@ function loop() {
     save();
     vibrate([300, 120, 300, 120, 300]);
     beep(660, 350, 3);
-    if (s.finished && !showOffer()) showPushInvite();
-  } else if (L.isRunning(s) && !warnedLastMinute && s.durationMin * L.MS_MIN - L.elapsedMs(s, now) <= L.MS_MIN) {
+    if (s.finished && !s.parcial && !showOffer()) showPushInvite();
+  } else if (L.isRunning(s) && !s.parcial && !warnedLastMinute && s.durationMin * L.MS_MIN - L.elapsedMs(s, now) <= L.MS_MIN) {
     warnedLastMinute = true;
     vibrate([120, 80, 120]);
     beep(990, 120, 2);

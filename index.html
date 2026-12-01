@@ -114,8 +114,9 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11a3 3 0 013 3v13H8a3 3 0 01-3-3z"/><path d="M5 17a3 3 0 013-3h11"/><path d="M9 8h6"/></svg>
       </button>
       <div class="duration" role="radiogroup" aria-label="Duração da roda">
-        <button type="button" role="radio" data-min="10">10 min</button>
-        <button type="button" role="radio" data-min="15">15 min</button>
+        <button type="button" role="radio" data-min="10" aria-label="10 minutos">10<span class="u"> min</span></button>
+        <button type="button" role="radio" data-min="15" aria-label="15 minutos">15<span class="u"> min</span></button>
+        <button type="button" role="radio" id="parcialBtn" class="parcial-btn" aria-checked="false">Parcial</button>
       </div>
     </section>
 
@@ -294,6 +295,24 @@
       <div class="row">
         <button value="close" class="btn ghost">Fechar</button>
         <button type="button" id="arteShare" class="btn share">Compartilhar arte</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="parcialDlg" class="confirm parcial-dlg" aria-labelledby="parcialTitulo">
+    <form method="dialog">
+      <h2 id="parcialTitulo">Contagem parcial</h2>
+      <p>Escolha o tempo. A parcial não vai para o histórico.</p>
+      <div class="parcial-pick">
+        <button type="button" id="parcialMenos" class="btn ghost" aria-label="Menos 15 segundos">−</button>
+        <output id="parcialValor" aria-live="polite">2:00</output>
+        <button type="button" id="parcialMais" class="btn ghost" aria-label="Mais 15 segundos">+</button>
+      </div>
+      <input id="parcialRange" type="range" min="1" max="3" step="0.25" value="2" aria-label="Tempo da parcial">
+      <div class="parcial-escala" aria-hidden="true"><span>1:00</span><span>2:00</span><span>3:00</span></div>
+      <div class="row">
+        <button value="cancel" class="btn ghost">Cancelar</button>
+        <button value="ok" class="btn primary">Usar parcial</button>
       </div>
     </form>
   </dialog>

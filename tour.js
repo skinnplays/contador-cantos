@@ -8,7 +8,7 @@ const STEPS = [
   { title: '👋 Bem-vindo ao Contador Strike', text: 'Veja rapidinho o que cada botão faz. Leva menos de 1 minuto.', next: 'Começar' },
   { sel: '#plus', title: '+1 = um canto', text: 'Toque aqui a cada canto do pássaro. O primeiro toque já liga o cronômetro.' },
   { sel: '#minus', title: 'Errou? Use o −1', text: 'Tira o último canto marcado.' },
-  { sel: '.setup', title: 'Nome e tempo da roda', text: 'Escreva o nome do pássaro e escolha roda de 10 ou 15 minutos.' },
+  { sel: '.setup', title: 'Nome e tempo da roda', text: 'Escreva o nome do pássaro e escolha roda de 10 ou 15 minutos, ou uma Parcial de 1 a 3 minutos.' },
   { sel: '#startPause', title: 'Iniciar e pausar', text: 'Começa o tempo sem marcar canto e pausa se precisar. No fim da roda, vira “Nova roda”.' },
   { sel: '.stats', title: 'Acompanhe a roda', text: 'Total de cantos, média por minuto e a previsão de quantos cantos o pássaro vai fechar.' },
   { sel: '.vistos', title: 'Vistos', text: 'Escolha visto a cada 50 ou 60 cantos. Quando o pássaro passa um visto, o celular vibra, apita e mostra o tempo.' },

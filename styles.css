@@ -629,3 +629,22 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
 }
 .setup .hist-btn svg { width: 22px; height: 22px; }
 .setup .hist-btn:active { transform: scale(.95); }
+
+/* ---------- contagem parcial ---------- */
+.duration .parcial-btn { min-width: 4.4em; font-variant-numeric: tabular-nums; }
+.minutes.parcial { grid-template-columns: repeat(3, 1fr); }
+.parcial-dlg { width: min(92vw, 360px); }
+.parcial-dlg h2 { margin: 0 0 6px; font-size: 1.15rem; }
+.parcial-dlg p { margin-bottom: 12px; color: var(--muted); }
+.parcial-pick { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.parcial-pick .btn { flex: 0 0 56px; height: 56px; padding: 0; font-size: 1.8rem; line-height: 1; }
+.parcial-pick output {
+  flex: 1; text-align: center; font-size: 3rem; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--brand);
+}
+.parcial-dlg input[type="range"] { width: 100%; accent-color: var(--brand); margin: 0; }
+.parcial-escala { display: flex; justify-content: space-between; font-size: .8rem; color: var(--muted); margin: 2px 0 16px; }
+/* Celular estreito: "10" e "15" sem o "min", para sobrar espaço para o nome da ave. */
+@media (max-width: 420px) {
+  .duration .u { display: none; }
+  .duration button { padding: 0 10px; }
+}

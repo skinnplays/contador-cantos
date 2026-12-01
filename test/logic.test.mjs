@@ -101,3 +101,36 @@ test('valida sessão salva', () => {
   assert.equal(L.isValid({ durationMin: 7 }), false);
   assert.equal(L.isValid(null), false);
 });
+
+test('parcial: só de 1 a 3 min, de 15 em 15 s, e não antes de começar', () => {
+  let s = L.setParcial(L.createSession(15), 2.5);
+  assert.equal(s.parcial, true);
+  assert.equal(s.durationMin, 2.5);
+  assert.equal(L.isValid(s), true);
+  assert.equal(L.setParcial(s, 0.5), s);
+  assert.equal(L.setParcial(s, 3.25), s);
+  assert.equal(L.setParcial(s, 1.1), s);
+  assert.equal(L.isValid({ ...s, durationMin: 4 }), false);
+  assert.equal(L.isValid({ ...s, parcial: false }), false);
+  const started = L.addCanto(L.start(s, 0), 1000);
+  assert.equal(L.setParcial(started, 1), started);
+  // voltar para 10 min tira o modo parcial
+  const dez = L.setDuration(s, 10);
+  assert.equal(dez.parcial, false);
+  assert.equal(L.isValid(dez), true);
+});
+
+test('parcial de 2:30: 3 colunas, termina em 2:30 e média sobre 2,5 min', () => {
+  let s = L.start(L.setParcial(L.createSession(), 2.5), 0);
+  s = L.addCanto(s, 10_000);
+  s = L.addCanto(s, 2 * M + 20_000);
+  assert.deepEqual(L.perMinute(s), [1, 0, 1]);
+  assert.equal(L.tick(s, 2.5 * M - 1).finished, false);
+  s = L.tick(s, 2.5 * M);
+  assert.equal(s.finished, true);
+  assert.equal(L.stats(s, 2.5 * M).avg, 2 / 2.5);
+  const n = L.renew(s);
+  assert.equal(n.parcial, true);
+  assert.equal(n.durationMin, 2.5);
+  assert.equal(n.events.length, 0);
+});
