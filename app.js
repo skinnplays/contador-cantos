@@ -417,10 +417,12 @@ soundBtn.addEventListener('click', () => {
   if (tapSound) { unlockAudio(); click(); }
 });
 
+// Durante a filmagem o clique do +1 fica mudo, para não entrar no som do vídeo.
+let camQuiet = false;
 let noise = null;
 function click(low = false) {
   try {
-    if (!tapSound || !audio) return;
+    if (!tapSound || !audio || camQuiet) return;
     if (!noise) {
       noise = audio.createBuffer(1, Math.floor(audio.sampleRate * 0.03), audio.sampleRate);
       const d = noise.getChannelData(0);
@@ -588,12 +590,50 @@ $('parcialMenos').addEventListener('click', () => stepParcial(-1));
 $('parcialMais').addEventListener('click', () => stepParcial(1));
 parcialRange.addEventListener('input', () => { parcialMin = Number(parcialRange.value); showParcial(); });
 parcialDlg.addEventListener('close', () => {
-  if (parcialDlg.returnValue !== 'ok') return;
+  const v = parcialDlg.returnValue;
+  if (v !== 'ok' && v !== 'cam') return;
   try { localStorage.setItem(PARCIAL_KEY, String(parcialMin)); } catch { /* sem armazenamento */ }
   warnedLastMinute = false;
   update(L.setParcial(s, parcialMin));
   track('parcial-escolhida');
+  if (v === 'cam') abrirCamera();
 });
+
+// ---------- parcial com câmera (em teste: só aparece com ?camera=1 no endereço) ----------
+const CAM_TESTE_KEY = 'contador-cantos.camera-teste';
+try {
+  const p = new URLSearchParams(location.search).get('camera');
+  if (p === '1') localStorage.setItem(CAM_TESTE_KEY, '1');
+  if (p === '0') localStorage.removeItem(CAM_TESTE_KEY);
+} catch { /* sem armazenamento */ }
+let camTeste = false;
+try { camTeste = localStorage.getItem(CAM_TESTE_KEY) === '1'; } catch { /* sem armazenamento */ }
+const camOk = camTeste && !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder && HTMLCanvasElement.prototype.captureStream);
+$('parcialCam').hidden = !camOk;
+let camAberta = false;
+async function abrirCamera() {
+  if (camAberta) return;
+  camAberta = true;
+  try {
+    const cam = await import('./camera.js');
+    await cam.openCamera({
+      getSession: () => s,
+      plus, minus,
+      start: () => update(L.start(s, Date.now())),
+      renew: () => { update(L.renew(s)); el.bird.value = s.bird; },
+      setBird: (v) => { update(L.setBird(s, v)); el.bird.value = s.bird; },
+      getOwner: () => artPrefs.owner || '',
+      setOwner: (v) => { artPrefs.owner = String(v).slice(0, 40); saveArtPrefs(); },
+      getSpecies: () => currentSpecies(),
+      setQuiet: (v) => { camQuiet = v; },
+      track,
+      onClose: () => { camAberta = false; },
+    });
+  } catch {
+    camAberta = false;
+    alert('Não foi possível abrir a câmera agora.');
+  }
+}
 el.vistoSteps.forEach((b) => b.addEventListener('click', () => update(L.setVistoStep(s, Number(b.dataset.step)))));
 el.bird.value = s.bird;
 el.bird.addEventListener('input', () => update(L.setBird(s, el.bird.value)));
@@ -601,7 +641,7 @@ el.bird.addEventListener('keydown', (e) => { if (e.key === 'Enter') el.bird.blur
 
 // Teclado ou controle Bluetooth (passador de slides), se alguém usar.
 document.addEventListener('keydown', (e) => {
-  if (e.target === el.bird || isTourOpen() || parcialDlg.open || el.confirm.open || el.iosHelp.open || histDlg?.open || offerDlg.open || pushDlg.open || artDlg.open || e.repeat) return;
+  if (e.target === el.bird || camAberta || isTourOpen() || parcialDlg.open || el.confirm.open || el.iosHelp.open || histDlg?.open || offerDlg.open || pushDlg.open || artDlg.open || e.repeat) return;
   if ([' ', 'Enter', 'ArrowUp', 'ArrowRight', 'PageDown', '+'].includes(e.key)) { e.preventDefault(); plus(); }
   else if (['Backspace', 'ArrowDown', 'ArrowLeft', 'PageUp', '-'].includes(e.key)) { e.preventDefault(); minus(); }
 });
