@@ -7,8 +7,13 @@
 // e o placar coberto), para não servir se alguém gravar a tela. O vídeo limpo só sai ao aprovar.
 import * as L from './logic.js';
 
-// Pagamento ainda desligado: aprovar entrega o vídeo sem cobrar (fase de teste).
-export const PAGAMENTO_ATIVO = false;
+// Cobrança Pix (R$ 1 por gravação, via Mercado Pago, servidor em pix-worker/).
+// Vazio = sem cobrança (fase de teste). Preencher com o endereço do servidor ao ligar.
+// Teste: abrir o app com ?pix=fake simula um pagamento; ?pix=<endereço> usa outro servidor; ?pix=0 volta ao normal.
+const PIX_API = '';
+const PIX_KEY = 'contador-cantos.pix-api';
+const pixApi = () => lerPref(PIX_KEY, '') || PIX_API;
+const cobrando = () => !!pixApi();
 
 const LOGO_KEY = 'contador-cantos.criatorio-logo';
 const QUAL_KEY = 'contador-cantos.camera-qualidade';
@@ -58,6 +63,7 @@ let recIni = 0;
 let pvDur = 0; // duração da prévia (s)
 let corte = { ini: 0, fim: 0 }; // trecho escolhido (s)
 let exportando = null; // preparação do trecho em andamento
+let pago = null; // id do Pix pago para esta gravação (libera todas as exportações dela)
 let hctx = null; // camada do placar na tela (não gravada)
 let eventos = []; // momento (s no vídeo) de cada canto marcado
 let sessDur = 0; // duração da parcial (s)
@@ -184,6 +190,14 @@ function montar() {
         <button type="button" class="cam-todo" hidden>Usar o vídeo todo</button>
       </div>
       <p class="cam-pv-info"></p>
+      <div class="cam-pix" hidden>
+        <p class="cam-pix-tit">Pague <b>R$ 1</b> no Pix para liberar o vídeo</p>
+        <img class="cam-pix-qr" alt="QR Code do Pix" width="200" height="200" hidden>
+        <input class="cam-pix-codigo" type="text" readonly aria-label="Código Pix copia e cola">
+        <button type="button" class="btn primary cam-pix-copiar">Copiar código Pix</button>
+        <p class="cam-pix-st" role="status"></p>
+        <button type="button" class="btn ghost cam-pix-cancelar">Cancelar</button>
+      </div>
       <div class="cam-export" hidden>
         <p class="cam-export-txt"></p>
         <button type="button" class="btn ghost cam-export-cancel">Cancelar</button>
@@ -205,6 +219,8 @@ function montar() {
     tl: $('.cam-tl'), tlPlay: $('.cam-tl-play'), tlBar: $('.cam-tl-bar'), tlTempo: $('.cam-tl-tempo'), tlSom: $('.cam-tl-som'),
     corte: $('.cam-corte'), marcaIni: $('.cam-ini'), marcaFim: $('.cam-fim'), corteInfo: $('.cam-corte-info'), todo: $('.cam-todo'),
     exportBox: $('.cam-export'), exportTxt: $('.cam-export-txt'), exportCancel: $('.cam-export-cancel'),
+    pix: $('.cam-pix'), pixQr: $('.cam-pix-qr'), pixCodigo: $('.cam-pix-codigo'), pixCopiar: $('.cam-pix-copiar'),
+    pixSt: $('.cam-pix-st'), pixCancelar: $('.cam-pix-cancelar'),
     tools: $('.cam-tools'), tabs: $('.cam-tabs'), torch: $('.cam-torch'), painel: $('.cam-painel'),
     chips: $('.cam-chips'), valor: $('.cam-valor'), slider: $('.cam-slider'),
   };
@@ -308,6 +324,9 @@ function atualizarQual() {
 export async function openCamera(appApi) {
   if (root) return;
   api = appApi;
+  // teste da cobrança: ?pix=fake (simulado), ?pix=<endereço do servidor>, ?pix=0 (volta ao normal)
+  const pixParam = new URLSearchParams(location.search).get('pix');
+  if (pixParam === '0') { try { localStorage.removeItem(PIX_KEY); } catch { /* ok */ } } else if (pixParam === 'fake' || /^https:\/\//.test(pixParam || '')) salvarPref(PIX_KEY, pixParam);
   montar();
   q.bird.value = api.getSession().bird;
   q.owner.value = api.getOwner();
@@ -974,8 +993,9 @@ function gravacaoParou() {
   q.pvVideo.src = previaUrl;
   q.pvVideo.muted = false;
   const mb = Math.max(1, Math.round(blob.size / 1e6));
-  q.pvInfo.textContent = PAGAMENTO_ATIVO
-    ? `Gostou? Aprove para liberar o vídeo limpo por R$ 1 (${mb} MB).`
+  pago = null; // cada gravação nova é uma cobrança nova
+  q.pvInfo.textContent = cobrando()
+    ? `Gostou? Escolha o trecho e pague R$ 1 no Pix para liberar o vídeo limpo (vale para todos os trechos desta gravação).`
     : `Fase de teste: aprovar libera o vídeo limpo sem cobrança (${mb} MB).`;
   q.discard.textContent = 'Descartar';
   pvDur = durRec;
@@ -1080,8 +1100,8 @@ function atualizarTimeline() {
   if (melhor) q.melhor.textContent = `⭐ Melhor minuto: ${fmtS(melhor.ini)} a ${fmtS(melhor.fim)} (${melhor.n} cantos)`;
   if (arquivoPronto) return;
   q.approve.textContent = trechoInteiro()
-    ? `${PAGAMENTO_ATIVO ? 'Aprovar e pagar R$ 1' : 'Aprovar e salvar'} (${fmtS(dur)})`
-    : `${PAGAMENTO_ATIVO ? 'Aprovar e pagar R$ 1' : 'Aprovar trecho'} (${fmtS(dur)})`;
+    ? `${cobrando() && !pago ? 'Pagar R$ 1 e salvar' : 'Aprovar e salvar'} (${fmtS(dur)})`
+    : `${cobrando() && !pago ? 'Pagar R$ 1 e salvar trecho' : 'Aprovar trecho'} (${fmtS(dur)})`;
 }
 
 let arrastando = false;
@@ -1165,15 +1185,117 @@ function mostrarExportando(sim, texto = '') {
   for (const el of [q.pvRow, q.corte, q.tl]) el.hidden = sim;
 }
 
+function mostrarPix(sim) {
+  q.pix.hidden = !sim;
+  q.previa.classList.toggle('pagando', sim); // prévia menor para caber o QR Code
+  for (const el of [q.pvRow, q.corte, q.tl, q.pvInfo]) el.hidden = sim;
+}
+
+// Simulação para testar a tela sem servidor (?pix=fake): "paga" sozinho depois de 6 s.
+function pixFalso() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 200;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, 200, 200);
+  g.fillStyle = '#000';
+  for (let i = 0; i < 400; i++) if (Math.random() > 0.5) g.fillRect((i % 20) * 10, Math.floor(i / 20) * 10, 10, 10);
+  const criado = Date.now();
+  return {
+    cob: { id: 'teste', copiaECola: '00020126PIX-DE-TESTE-NAO-PAGAR', qrPng: c.toDataURL('image/png').split(',')[1], expiraEm: new Date(criado + 30 * 60_000).toISOString() },
+    status: () => ({ pago: Date.now() - criado > 6000 }),
+  };
+}
+
+// Gera o Pix, mostra QR Code e copia e cola, e espera o pagamento cair.
+// Resolve true quando pago, false se a pessoa cancelar.
+function cobrarPix() {
+  return new Promise((resolve) => {
+    const base = pixApi();
+    const falso = base === 'fake' ? pixFalso() : null;
+    let acabou = false;
+    let timer = 0;
+    let checar = null;
+    const aoVoltar = () => { if (document.visibilityState === 'visible' && checar) { clearTimeout(timer); checar(); } };
+    const sair = (ok) => {
+      if (acabou) return;
+      acabou = true;
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', aoVoltar);
+      mostrarPix(false);
+      resolve(ok);
+    };
+    q.pixCancelar.onclick = () => { api.track('camera-pix-cancelado'); sair(false); };
+    q.pixQr.hidden = true;
+    q.pixCodigo.value = '';
+    q.pixCopiar.disabled = true;
+    q.pixCopiar.textContent = 'Copiar código Pix';
+    q.pixSt.textContent = 'Gerando o Pix…';
+    mostrarPix(true);
+
+    (async () => {
+      let cob = null;
+      try {
+        cob = falso ? falso.cob : await (await fetch(`${base}/pix`, { method: 'POST' })).json();
+      } catch { /* sem internet */ }
+      if (acabou) return;
+      if (!cob?.id) {
+        q.pixSt.textContent = 'Não foi possível gerar o Pix agora. Confira a internet e tente de novo.';
+        return;
+      }
+      api.track('camera-pix-gerado');
+      q.pixQr.src = `data:image/png;base64,${cob.qrPng}`;
+      q.pixQr.hidden = false;
+      q.pixCodigo.value = cob.copiaECola;
+      q.pixCopiar.disabled = false;
+      q.pixCopiar.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(cob.copiaECola);
+          q.pixCopiar.textContent = 'Código copiado ✓ Cole no app do banco';
+        } catch {
+          q.pixCodigo.focus();
+          q.pixCodigo.select();
+          q.pixCopiar.textContent = 'Selecione o código acima e copie';
+        }
+      };
+      q.pixSt.textContent = 'Aguardando o pagamento… Pague no app do banco e volte aqui.';
+      const expira = Date.parse(cob.expiraEm) || Date.now() + 30 * 60_000;
+      checar = async () => {
+        if (acabou) return;
+        if (Date.now() > expira) { q.pixSt.textContent = 'Este Pix expirou. Toque em Cancelar e aprove de novo.'; return; }
+        try {
+          const r = falso ? falso.status() : await (await fetch(`${base}/pix/${encodeURIComponent(cob.id)}`)).json();
+          if (r?.pago) {
+            pago = cob.id;
+            api.track('camera-pix-pago');
+            q.pixSt.textContent = 'Pagamento confirmado! Preparando o vídeo…';
+            setTimeout(() => sair(true), 700);
+            return;
+          }
+        } catch { /* tenta de novo */ }
+        timer = setTimeout(checar, 3000);
+      };
+      // ao voltar do app do banco, confere na hora
+      document.addEventListener('visibilitychange', aoVoltar);
+      timer = setTimeout(checar, 3000);
+    })();
+  });
+}
+
 async function aprovar() {
   if (!arquivo || exportando) return;
   if (arquivoPronto) { await entregar(arquivoPronto); return; }
-  // Quando PAGAMENTO_ATIVO, a cobrança Pix entra aqui, antes de liberar o arquivo.
   // o placar é desenhado agora, contando a partir do início do trecho (vídeo todo também)
   api.track(trechoInteiro() ? 'camera-aprovou' : 'camera-aprovou-trecho');
   // o áudio do trecho só pode ser ligado dentro do toque: cria aqui, antes de qualquer espera
   const ac = new (window.AudioContext || window.webkitAudioContext)();
   ac.resume().catch(() => {});
+  // cobrança: R$ 1 no Pix, uma vez por gravação
+  if (cobrando() && !pago) {
+    const ok = await cobrarPix();
+    if (!ok) { ac.close().catch(() => {}); return; }
+    atualizarTimeline();
+  }
   const inicioPrep = performance.now();
   try {
     try {

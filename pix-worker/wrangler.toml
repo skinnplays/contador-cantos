@@ -1,0 +1,9 @@
+# Servidor da cobrança Pix (Cloudflare Workers). Publicar: npx wrangler deploy
+# A chave do Mercado Pago é um segredo: npx wrangler secret put MP_ACCESS_TOKEN
+name = "contador-strike-pix"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+[vars]
+# sites que podem pedir cobrança (o app no ar e os endereços de teste)
+ORIGENS = "https://contadorstrike.app,https://192.168.15.3:5443,http://localhost:5077"

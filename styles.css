@@ -791,6 +791,20 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
 .cam-todo { border: 0; background: none; color: var(--accent); font-weight: 700; text-decoration: underline; padding: 6px; }
 .cam-export { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .cam-export-txt { margin: 0; text-align: center; color: #f1f7f5; font-weight: 700; }
+.cam-pix { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
+.cam-pix[hidden], .cam-pix-qr[hidden], .cam-pv-info[hidden] { display: none; }
+.cam-previa.pagando .cam-pv { height: min(24vh, calc((100vw - 24px) * 16 / 9)); }
+.cam-previa.pagando .cam-pv.deitado { height: auto; width: min(100%, calc(24vh * 16 / 9)); }
+.cam-previa.pagando .cam-pv-cover { font-size: .5rem; letter-spacing: 0; }
+.cam-previa.pagando .cam-pv-mark { font-size: 1.6rem; letter-spacing: 1px; -webkit-text-stroke-width: 1px; }
+.cam-pix-tit { margin: 0; color: #f1f7f5; font-size: 1.05rem; }
+.cam-pix-qr { width: min(200px, 50vw); height: auto; background: #fff; padding: 8px; border-radius: 12px; image-rendering: pixelated; }
+.cam-pix-codigo {
+  width: 100%; font: .8rem/1.2 ui-monospace, monospace; padding: 8px 10px; border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, .25); background: rgba(255, 255, 255, .06); color: #c9dcd8;
+}
+.cam-pix .btn { width: 100%; padding: 12px; }
+.cam-pix-st { margin: 0; color: #f1f7f5; font-weight: 700; min-height: 1.3em; }
 .cam-export-video { position: fixed; left: 0; top: 0; width: 2px; height: 2px; opacity: 0; pointer-events: none; }
 .cam-previa .row .btn { padding: 14px; }
 @media (prefers-reduced-motion: reduce) { .cam-pv-mark { animation-duration: 20s; } }
