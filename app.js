@@ -550,8 +550,14 @@ el.confirm.addEventListener('close', () => {
 });
 
 // pointerdown responde na hora (sem esperar o "click"), importante para contar rápido.
-el.plus.addEventListener('pointerdown', (e) => { if (e.button === 0) { e.preventDefault(); plus(); } });
-el.minus.addEventListener('pointerdown', (e) => { if (e.button === 0) { e.preventDefault(); minus(); } });
+// Os botões de contar não tiram o foco do campo (preventDefault no toque). Se o nome da ave
+// ficou selecionado sem digitar, o teclado voltava a cada +1: fecha o teclado antes.
+function soltarCampo() {
+  const a = document.activeElement;
+  if (a && a.matches?.('input, textarea')) a.blur();
+}
+el.plus.addEventListener('pointerdown', (e) => { if (e.button === 0) { e.preventDefault(); soltarCampo(); plus(); } });
+el.minus.addEventListener('pointerdown', (e) => { if (e.button === 0) { e.preventDefault(); soltarCampo(); minus(); } });
 el.plus.addEventListener('click', flushTap);
 el.minus.addEventListener('click', flushTap);
 el.plus.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -636,7 +642,30 @@ async function abrirCamera() {
 }
 el.vistoSteps.forEach((b) => b.addEventListener('click', () => update(L.setVistoStep(s, Number(b.dataset.step)))));
 el.bird.value = s.bird;
-el.bird.addEventListener('input', () => update(L.setBird(s, el.bird.value)));
+// Roda encerrada e já salva com um nome: escrever outro nome é contar OUTRA ave (não
+// renomear a roda que acabou, senão a roda da primeira ave ia parar no nome da segunda).
+// Nesse caso o nome só vale ao terminar de digitar, e abre uma roda nova para ela.
+let rodaTravada = false;
+const rodaSalvaComNome = () => !s.parcial && s.finished && !!H.birdKey(s.bird)
+  && hist.rounds.some((r) => r.id === currentRoundId());
+el.bird.addEventListener('focus', () => { rodaTravada = rodaSalvaComNome(); });
+el.bird.addEventListener('input', () => { if (!rodaTravada) update(L.setBird(s, el.bird.value)); });
+el.bird.addEventListener('change', () => {
+  if (!rodaTravada) return;
+  rodaTravada = false;
+  const nome = el.bird.value.trim();
+  if (nome && H.birdKey(nome) !== H.birdKey(s.bird)) {
+    const antes = s.bird.trim();
+    update(L.renew(s, nome));
+    track('roda-nova-pelo-nome');
+    el.toastTitle.textContent = 'RODA NOVA';
+    el.toastText.textContent = `${antes} ficou salvo no histórico. Pronto para contar ${nome}.`;
+    el.toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.toast.hidden = true; }, 4000);
+  }
+  el.bird.value = s.bird;
+});
 el.bird.addEventListener('keydown', (e) => { if (e.key === 'Enter') el.bird.blur(); });
 
 // Teclado ou controle Bluetooth (passador de slides), se alguém usar.
@@ -1259,6 +1288,9 @@ function loop() {
   if (next !== s) {
     s = next;
     save();
+    // o tempo acabou: a roda vai para o histórico na hora (antes só entrava ao reabrir o app
+    // ou ao mexer no nome, e aí podia ser salva com o nome da próxima ave)
+    if (s.finished) recordRound();
     vibrate([300, 120, 300, 120, 300]);
     beep(660, 350, 3);
     if (s.finished && !s.parcial && !showOffer()) showPushInvite();
