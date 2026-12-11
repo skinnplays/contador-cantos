@@ -162,6 +162,27 @@ export async function hashSenha(senha, sal = hex(crypto.getRandomValues(new Uint
   return { hash: hex(bits), sal };
 }
 
+// Cópia da senha do divulgador que só o painel do dono consegue abrir (AES-GCM).
+// Só guarda a senha que o DONO definiu; se o divulgador troca a própria senha, a cópia é apagada.
+const deB64url = (s) => Uint8Array.from(atob(String(s).replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+async function chaveSenhas(segredo) {
+  const bits = await crypto.subtle.digest('SHA-256', enc.encode(`senhas-divulgadores:${segredo}`));
+  return crypto.subtle.importKey('raw', bits, 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+export async function cifrarSenha(segredo, senha) {
+  if (!segredo) return null;
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await chaveSenhas(segredo), enc.encode(String(senha)));
+  return `${b64url(iv)}.${b64url(ct)}`;
+}
+export async function decifrarSenha(segredo, cifrada) {
+  if (!segredo || !cifrada) return null;
+  try {
+    const [iv, ct] = String(cifrada).split('.');
+    return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: deB64url(iv) }, await chaveSenhas(segredo), deB64url(ct)));
+  } catch { return null; }
+}
+
 async function hmac(segredo, txt) {
   const k = await crypto.subtle.importKey('raw', enc.encode(segredo), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return b64url(await crypto.subtle.sign('HMAC', k, enc.encode(txt)));
@@ -364,9 +385,12 @@ export default {
           if (!env.ADMIN_TOKEN || env.ADMIN_TOKEN.length < 16 || !igual(bearer, env.ADMIN_TOKEN)) return json({ erro: 'sem acesso' }, 401);
 
           if (rota('GET', '/admin/parceiros')) {
-            const lista = (await env.DB.prepare('SELECT cupom, nome, comissao, desconto, ativo, criado FROM parceiros ORDER BY criado').all()).results;
+            const lista = (await env.DB.prepare('SELECT cupom, nome, comissao, desconto, ativo, criado, senha_cifrada, senha_hash FROM parceiros ORDER BY criado').all()).results;
             const de30 = diaBR(Date.now() - 29 * DIA_MS);
             for (const p of lista) {
+              p.senha = await decifrarSenha(env.SESSAO_SEGREDO, p.senha_cifrada);
+              p.senhaTrocada = !p.senha && !!p.senha_hash; // ele trocou a senha (ou é de antes da cópia)
+              delete p.senha_cifrada; delete p.senha_hash;
               p.saldo = await saldo(env, p.cupom);
               p.cliques30 = (await env.DB.prepare('SELECT COUNT(*) AS n FROM cliques WHERE cupom = ? AND dia >= ?').bind(p.cupom, de30).first()).n;
             }
@@ -391,7 +415,8 @@ export default {
               .bind(cupom, nome, comissao, desconto, ativo, new Date().toISOString()).run();
             if (b.senha) {
               const h = await hashSenha(b.senha);
-              await env.DB.prepare('UPDATE parceiros SET senha_hash = ?, senha_sal = ? WHERE cupom = ?').bind(h.hash, h.sal, cupom).run();
+              await env.DB.prepare('UPDATE parceiros SET senha_hash = ?, senha_sal = ?, senha_cifrada = ? WHERE cupom = ?')
+                .bind(h.hash, h.sal, await cifrarSenha(env.SESSAO_SEGREDO, b.senha), cupom).run();
             }
             return json({ ok: true, cupom });
           }
@@ -516,7 +541,8 @@ export default {
           if (!igual((await hashSenha(String(b.atual || ''), p.senha_sal)).hash, p.senha_hash)) return json({ erro: 'A senha atual não confere.' }, 400);
           if (String(b.nova || '').length < 6) return json({ erro: 'A senha nova precisa de pelo menos 6 caracteres.' }, 400);
           const h = await hashSenha(b.nova);
-          await env.DB.prepare('UPDATE parceiros SET senha_hash = ?, senha_sal = ? WHERE cupom = ?').bind(h.hash, h.sal, cupom).run();
+          // senha escolhida por ele: o dono não vê (apaga a cópia)
+          await env.DB.prepare('UPDATE parceiros SET senha_hash = ?, senha_sal = ?, senha_cifrada = NULL WHERE cupom = ?').bind(h.hash, h.sal, cupom).run();
           return json({ ok: true });
         }
         return json({ erro: 'não encontrado' }, 404);

@@ -165,6 +165,29 @@ test('troca de senha pede a atual', async () => {
   assert.ok(await entrar('novasenha'));
 });
 
+test("senha do divulgador: dono vê a que definiu; some quando ele troca; nunca no painel dele nem no banco em texto", async () => {
+  await criarParceiro();
+  const lista = async () => (await chamar("GET", "/admin/parceiros", { token: ADMIN })).dados.parceiros[0];
+  let p = await lista();
+  assert.equal(p.senha, "segredo1");
+  assert.equal(p.senhaTrocada, false);
+  assert.equal(p.senha_hash, undefined);
+  assert.equal(p.senha_cifrada, undefined);
+  const linha = env.DB.raw.prepare("SELECT senha_cifrada FROM parceiros").get();
+  assert.ok(linha.senha_cifrada && !linha.senha_cifrada.includes("segredo1"));
+  const token = await entrar();
+  assert.doesNotMatch(JSON.stringify((await chamar("GET", "/parceiro/painel", { token })).dados), /segredo1/);
+  await criarParceiro({ senha: undefined });
+  assert.equal((await lista()).senha, "segredo1", "editar sem senha mantém");
+  await chamar("POST", "/parceiro/senha", { token, corpo: { atual: "segredo1", nova: "minhasenha" } });
+  p = await lista();
+  assert.equal(p.senha, null);
+  assert.equal(p.senhaTrocada, true);
+  await criarParceiro({ senha: "nova12345" });
+  assert.equal((await lista()).senha, "nova12345");
+  assert.equal((await chamar("GET", "/admin/parceiros", { token: "errado-errado-errado" })).status, 401);
+});
+
 // ---------- cliques ----------
 test('clique: conta 1 por celular por dia, só para divulgador ativo', async () => {
   await criarParceiro();

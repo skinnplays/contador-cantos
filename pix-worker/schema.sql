@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS parceiros (
   desconto REAL NOT NULL DEFAULT 0,      -- % de desconto do cupom nos planos Pro (0 = sem desconto)
   senha_hash TEXT,                       -- PBKDF2, nunca a senha
   senha_sal TEXT,
+  senha_cifrada TEXT,                    -- cópia AES-GCM da senha que o DONO definiu (só o admin abre); NULL se ele trocou
+  -- banco criado antes desta coluna: ALTER TABLE parceiros ADD COLUMN senha_cifrada TEXT;
   ativo INTEGER NOT NULL DEFAULT 1,
   criado TEXT NOT NULL
 );

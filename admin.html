@@ -312,7 +312,11 @@
         <td class="n">${p.comissao}%</td><td class="n">${p.desconto ? `${p.desconto}%` : '—'}</td><td class="n">${p.cliques30}</td>
         <td class="n">${p.saldo.vendas}</td><td class="n">${reais(p.saldo.valor)}</td><td class="n">${reais(p.saldo.ganho)}</td>
         <td class="n">${reais(p.saldo.repassado)}</td><td class="n gold">${reais(p.saldo.aReceber)}</td>
-        <td><div class="acoes"><button class="btn ghost" data-editar="${esc(p.cupom)}">Editar</button><button class="btn ghost" data-ver="${esc(p.cupom)}">Vendas e pagar</button></div></td></tr>`;
+        <td><div class="acoes">
+          ${p.senha ? `<button class="btn ghost" data-senha="${esc(p.cupom)}">🔑 Copiar senha</button>`
+            : `<span class="muted small" title="Ele trocou a senha no painel dele. Para ver de novo, defina uma senha nova em Editar.">🔑 senha só dele</span>`}
+          <button class="btn ghost" data-link="${esc(p.cupom)}">🔗 Copiar link</button>
+          <button class="btn ghost" data-editar="${esc(p.cupom)}">Editar</button><button class="btn ghost" data-ver="${esc(p.cupom)}">Vendas e pagar</button></div></td></tr>`;
     }).join('') : '<tr><td colspan="11" class="muted">Nenhum divulgador ainda. Cadastre o primeiro abaixo.</td></tr>';
     $('totais').textContent = lista.length ? `Total vendido por divulgadores: ${reais(tv)} · comissões: ${reais(tc)} · falta pagar: ${reais(tp)}` : '';
     if (aberto) await verVendas(aberto);
@@ -321,6 +325,19 @@
   $('tabela').onclick = (e) => {
     const ed = e.target.closest('[data-editar]');
     const ver = e.target.closest('[data-ver]');
+    const cs = e.target.closest('[data-senha]');
+    const cl = e.target.closest('[data-link]');
+    if (cs || cl) {
+      const b = cs || cl;
+      const p = lista.find((x) => x.cupom === (cs ? cs.dataset.senha : cl.dataset.link));
+      const texto = cs ? p.senha : `${SITE}?cupom=${encodeURIComponent(p.cupom)}`;
+      navigator.clipboard.writeText(texto).then(
+        () => { b.textContent = cs ? `✓ Copiada: ${texto}` : '✓ Link copiado'; },
+        () => { prompt(cs ? 'Senha (copie):' : 'Link (copie):', texto); },
+      );
+      setTimeout(() => { b.textContent = cs ? '🔑 Copiar senha' : '🔗 Copiar link'; }, 6000);
+      return;
+    }
     if (ed) {
       const p = lista.find((x) => x.cupom === ed.dataset.editar);
       $('fCupom').value = p.cupom; $('fCupom').readOnly = true;
