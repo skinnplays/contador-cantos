@@ -15,7 +15,7 @@ id = "9ed12bce3a744bc68870d63e56e4f42a"
 [[d1_databases]]
 binding = "DB"
 database_name = "contador-strike"
-database_id = "COLE_AQUI_O_ID_DO_D1"
+database_id = "86418c58-1c59-40f9-be09-b23c6dc4555b"
 
 [vars]
 # sites que podem pedir cobrança (o app no ar e os endereços de teste)
