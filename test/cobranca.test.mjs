@@ -133,3 +133,11 @@ test('Pix do pacote comprado antes de gravar (sem vídeo) também é retomado', 
   const { video, ...semVideo } = p;
   assert.equal(lerPendente(JSON.stringify(semVideo), agora), null);
 });
+
+test('linkAjuda: WhatsApp do dono com o número do Pix, sem a chave', async () => {
+  const CB = await import('../cobranca.js');
+  const u = new URL(CB.linkAjuda('123456789'));
+  assert.equal(u.origin + u.pathname, 'https://wa.me/5511989406508');
+  assert.match(u.searchParams.get('text'), /Número do Pix: 123456789/);
+  assert.doesNotMatch(CB.linkAjuda(undefined), /Pix%3A/);
+});

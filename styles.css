@@ -849,6 +849,7 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
 }
 .cam-pix .btn { width: 100%; padding: 12px; }
 .cam-pix-st { margin: 0; color: #f1f7f5; font-weight: 700; min-height: 1.3em; }
+.cam-pix-ajuda { color: #8fe3b0; font-weight: 700; font-size: .95rem; text-align: center; text-decoration: underline; padding: 8px 4px; }
 /* planos: pacote 30 dias / só este vídeo, cupom e "já tenho código" */
 .cam-pix-planos, .cam-pix-pagar, .cam-pix-feito { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .cam-pix-planos[hidden], .cam-pix-pagar[hidden], .cam-pix-feito[hidden], .cam-pix-cancelar[hidden] { display: none; }

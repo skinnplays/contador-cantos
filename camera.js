@@ -325,6 +325,7 @@ function montar() {
           <button type="button" class="btn primary cam-pix-continuar">Continuar</button>
         </div>
         <p class="cam-pix-st" role="status"></p>
+        <a class="cam-pix-ajuda" href="https://wa.me/${CB.SUPORTE_ZAP}" target="_blank" rel="noopener">💬 Problema no pagamento? Fale com a gente no WhatsApp</a>
         <button type="button" class="btn ghost cam-pix-cancelar">Voltar</button>
       </div>
       <div class="cam-export" hidden>
@@ -366,6 +367,11 @@ function montar() {
   medidas(innerWidth > innerHeight);
 
   q.close.addEventListener('click', fechar);
+  // ajuda no pagamento: na hora do toque, põe o número do Pix em andamento na mensagem
+  $('.cam-pix-ajuda').addEventListener('click', (e) => {
+    e.currentTarget.href = CB.linkAjuda(lerPendente()?.id);
+    api.track('camera-pix-ajuda');
+  });
   q.bird.addEventListener('input', () => api.setBird(q.bird.value));
   q.owner.addEventListener('input', () => api.setOwner(q.owner.value));
   for (const i of [q.bird, q.owner]) i.addEventListener('keydown', (e) => { if (e.key === 'Enter') i.blur(); });

@@ -92,6 +92,16 @@ export function mensagemCodigo(codigo, expira, aparelhos = 0, site = 'https://co
   ].join('\n');
 }
 
+/** WhatsApp do dono para quem tiver problema no pagamento (DDI 55 + DDD 11). */
+export const SUPORTE_ZAP = '5511989406508';
+
+/** Link do WhatsApp de ajuda; leva o número do Pix (nunca a chave) para o dono achar o pagamento. */
+export function linkAjuda(pixId) {
+  const linhas = ['Olá! Preciso de ajuda com o pagamento do vídeo no Contador Strike.'];
+  if (pixId) linhas.push(`Número do Pix: ${pixId}`);
+  return `https://wa.me/${SUPORTE_ZAP}?text=${encodeURIComponent(linhas.join('\n'))}`;
+}
+
 // ---------- Pix em andamento (protege quem paga e o navegador fecha no app do banco) ----------
 // Antes de mandar a pessoa ao banco, o app guarda o vídeo no celular e anota o Pix aqui.
 // Ao voltar (mesmo se o navegador tiver fechado), confere o pagamento e libera.
