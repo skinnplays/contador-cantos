@@ -1,0 +1,65 @@
+-- Banco dos divulgadores (Cloudflare D1). Criar/atualizar:
+--   npx wrangler d1 execute contador-strike --remote --file=schema.sql
+-- Pode rodar de novo sem perder nada (só cria o que falta).
+
+-- quem divulga: o cupom é o nome do divulgador (ex.: ARQUEIRO)
+CREATE TABLE IF NOT EXISTS parceiros (
+  cupom TEXT PRIMARY KEY,
+  nome TEXT NOT NULL,
+  comissao REAL NOT NULL DEFAULT 0,      -- porcentagem sobre cada venda (ex.: 30 = 30%)
+  desconto REAL NOT NULL DEFAULT 0,      -- % de desconto do cupom nos planos Pro (0 = sem desconto)
+  senha_hash TEXT,                       -- PBKDF2, nunca a senha
+  senha_sal TEXT,
+  ativo INTEGER NOT NULL DEFAULT 1,
+  criado TEXT NOT NULL
+);
+
+-- planos à venda (Strike Pro). Só guarda o que o dono mudou no admin; o resto vem do worker.js.
+CREATE TABLE IF NOT EXISTS planos (
+  id TEXT PRIMARY KEY,                   -- video | pacote | pro180 | pro365 | criatorio
+  nome TEXT NOT NULL,
+  preco REAL NOT NULL,
+  dias INTEGER NOT NULL,                 -- 0 = vídeo avulso
+  aparelhos INTEGER NOT NULL,            -- celulares por código
+  ativo INTEGER NOT NULL DEFAULT 0,      -- 1 = à venda no app
+  atualizado TEXT NOT NULL
+);
+
+-- quem abriu o link do divulgador: 1 por celular por dia (aparelho = código aleatório, com hash)
+CREATE TABLE IF NOT EXISTS cliques (
+  cupom TEXT NOT NULL,
+  aparelho TEXT NOT NULL,
+  dia TEXT NOT NULL,                     -- AAAA-MM-DD (horário de Brasília)
+  PRIMARY KEY (cupom, aparelho, dia)
+);
+
+-- cada Pix pago (com divulgador ou não; a comissão é guardada no momento da venda)
+CREATE TABLE IF NOT EXISTS vendas (
+  pagamento TEXT PRIMARY KEY,            -- id do pagamento no Mercado Pago
+  cupom TEXT NOT NULL,                   -- '' = venda sem divulgador
+  produto TEXT NOT NULL,                 -- id do plano (video | pacote | pro180 | pro365 | criatorio)
+  valor REAL NOT NULL,
+  comissao_pct REAL NOT NULL,
+  comissao_valor REAL NOT NULL,
+  origem TEXT NOT NULL,                  -- cupom | link (só abriu o link) | direta (sem divulgador)
+  em TEXT NOT NULL,                      -- ISO, horário do pagamento
+  dia TEXT NOT NULL                      -- AAAA-MM-DD (horário de Brasília)
+);
+CREATE INDEX IF NOT EXISTS vendas_cupom_dia ON vendas (cupom, dia);
+CREATE INDEX IF NOT EXISTS vendas_dia ON vendas (dia);
+
+-- o que já foi pago ao divulgador
+CREATE TABLE IF NOT EXISTS repasses (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  cupom TEXT NOT NULL,
+  valor REAL NOT NULL,
+  obs TEXT,
+  em TEXT NOT NULL
+);
+
+-- códigos cortesia (grátis) que o dono gera no painel; o uso (celulares, vídeos) fica no KV PASSES
+CREATE TABLE IF NOT EXISTS cortesias (
+  codigo TEXT PRIMARY KEY,               -- STRIKE-XXXXXX
+  obs TEXT NOT NULL,                     -- para quem é
+  criado TEXT NOT NULL
+);

@@ -605,6 +605,32 @@ parcialDlg.addEventListener('close', () => {
   if (v === 'cam') abrirCamera();
 });
 
+// ---------- link de divulgador (?cupom=NOME) ----------
+// Guarda quem indicou (vale 30 dias para as compras deste celular), já deixa o cupom preenchido
+// e conta a visita no painel do divulgador (1 por celular por dia; o código do celular é aleatório).
+(() => {
+  const cupom = String(new URLSearchParams(location.search).get('cupom') || '').trim().toUpperCase();
+  if (!/^[A-Z0-9_-]{2,20}$/.test(cupom)) return;
+  let aparelho = '';
+  try {
+    localStorage.setItem('contador-cantos.ref', JSON.stringify({ cupom, em: Date.now() }));
+    localStorage.setItem('contador-cantos.cupom', cupom);
+    aparelho = localStorage.getItem('contador-cantos.aparelho') || '';
+    if (!aparelho) {
+      aparelho = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      localStorage.setItem('contador-cantos.aparelho', aparelho);
+    }
+  } catch { return; }
+  track('link-divulgador');
+  let base = 'https://contador-strike-pix.contadorstrike.workers.dev';
+  try { base = localStorage.getItem('contador-cantos.pix-api') || base; } catch { /* padrão */ }
+  if (!/^https:\/\//.test(base)) return; // teste com ?pix=fake: não conta
+  fetch(`${base}/clique`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: true,
+    body: JSON.stringify({ cupom, aparelho }),
+  }).catch(() => { /* sem internet: só não conta a visita */ });
+})();
+
 // ---------- parcial com câmera (em teste: só aparece com ?camera=1 no endereço) ----------
 const CAM_TESTE_KEY = 'contador-cantos.camera-teste';
 try {
@@ -617,7 +643,7 @@ try { camTeste = localStorage.getItem(CAM_TESTE_KEY) === '1'; } catch { /* sem a
 const camOk = camTeste && !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder && HTMLCanvasElement.prototype.captureStream);
 $('parcialCam').hidden = !camOk;
 let camAberta = false;
-async function abrirCamera() {
+async function abrirCamera(opcoes = {}) {
   if (camAberta) return;
   camAberta = true;
   try {
@@ -625,6 +651,10 @@ async function abrirCamera() {
     await cam.openCamera({
       getSession: () => s,
       plus, minus,
+      // som/vibração do +1 e do −1 da câmera (os cantos da gravação livre ficam na câmera)
+      toque: (menos) => {
+        if (menos) { click(true); if (canVibrate) vibrate([15, 40, 15]); else tapFeedback(); } else { click(); tapFeedback(25); }
+      },
       start: () => update(L.start(s, Date.now())),
       renew: () => { update(L.renew(s)); el.bird.value = s.bird; },
       setBird: (v) => { update(L.setBird(s, v)); el.bird.value = s.bird; },
@@ -633,12 +663,53 @@ async function abrirCamera() {
       getSpecies: () => currentSpecies(),
       setQuiet: (v) => { camQuiet = v; },
       track,
-      onClose: () => { camAberta = false; },
-    });
+      onClose: () => { camAberta = false; avisarVideosGuardados(); },
+    }, opcoes);
   } catch {
     camAberta = false;
     alert('Não foi possível abrir a câmera agora.');
   }
+}
+// Vídeos da parcial guardados para liberar depois (gravados sem internet no clube).
+async function avisarVideosGuardados() {
+  document.querySelector('.videos-aviso')?.remove();
+  if (!camOk) return;
+  let n = 0;
+  try { n = await (await import('./videos-salvos.js')).pendentes(); } catch { /* sem armazenamento */ }
+  if (!n || camAberta) return;
+  const aviso = document.createElement('div');
+  aviso.className = 'videos-aviso';
+  aviso.setAttribute('role', 'status');
+  const txt = document.createElement('span');
+  txt.textContent = n === 1 ? '📼 1 vídeo da roda esperando para liberar' : `📼 ${n} vídeos da roda esperando para liberar`;
+  const ver = document.createElement('button');
+  ver.type = 'button';
+  ver.className = 'btn primary';
+  ver.textContent = 'Ver';
+  ver.addEventListener('click', () => { aviso.remove(); abrirCamera({ lista: true }); });
+  const fechar = document.createElement('button');
+  fechar.type = 'button';
+  fechar.className = 'videos-aviso-x';
+  fechar.setAttribute('aria-label', 'Fechar aviso');
+  fechar.textContent = '✕';
+  fechar.addEventListener('click', () => aviso.remove());
+  aviso.append(txt, ver, fechar);
+  // no fluxo da página, logo abaixo do topo: não cobre o +1 durante a roda
+  const topo = document.querySelector('.topbar');
+  if (topo) topo.after(aviso); else document.body.prepend(aviso);
+}
+// Pix começado e não terminado (o navegador fechou no app do banco): volta direto para o vídeo
+let pixPendente = false;
+try {
+  const p = JSON.parse(localStorage.getItem('contador-cantos.pix-pendente') || 'null');
+  pixPendente = !!p?.video && Date.now() - Number(p.criado) < 7 * 86_400_000;
+} catch { /* sem armazenamento */ }
+if (camOk) {
+  if (pixPendente) abrirCamera();
+  // link do lembrete da agenda / notificação: abre direto a lista
+  else if (new URLSearchParams(location.search).get('videos') === '1') abrirCamera({ lista: true });
+  else avisarVideosGuardados();
+  window.addEventListener('online', avisarVideosGuardados);
 }
 el.vistoSteps.forEach((b) => b.addEventListener('click', () => update(L.setVistoStep(s, Number(b.dataset.step)))));
 el.bird.value = s.bird;

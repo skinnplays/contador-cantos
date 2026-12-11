@@ -1,0 +1,120 @@
+// Regras da cobrança do vídeo da parcial que não dependem da tela (testadas em test/cobranca.test.mjs).
+
+const reais = (v) => `R$ ${Number(v).toFixed(2).replace('.', ',').replace(/,00$/, '')}`;
+
+/**
+ * O endereço de teste do Pix (?pix=fake ou ?pix=https://...) só vale no computador de quem
+ * desenvolve ou na rede de casa (celular apontando para o PC). No site de verdade é ignorado:
+ * senão qualquer um abriria com ?pix=fake e teria vídeo de graça para sempre.
+ */
+export function hostDeTeste(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (h === 'localhost' || h === '::1' || h.endsWith('.local')) return true;
+  const m = h.match(/^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
+}
+
+/** Que servidor do Pix usar: o de teste guardado só em host de teste; senão o oficial. */
+export function escolherPixApi(hostname, salvo, oficial) {
+  return (hostDeTeste(hostname) && salvo) || oficial;
+}
+
+/** O que fazer com ?pix= no endereço: 'limpar', 'salvar' (só em host de teste) ou nada (null). */
+export function pedidoPixTeste(hostname, param) {
+  if (param === '0') return 'limpar';
+  if (!hostDeTeste(hostname)) return null;
+  return param === 'fake' || /^https:\/\//.test(param || '') ? 'salvar' : null;
+}
+
+/**
+ * Texto do botão de liberar, já com o preço quando a pessoa ainda precisa pagar.
+ * `restam`: código com limite de vídeos (liberar gasta 1); null = sem limite ou já liberado.
+ */
+export function textoLiberar(precisaPagar, precoVideo, restam = null) {
+  if (!precisaPagar) return restam != null ? `✓ Liberar vídeo · restam ${restam} no código` : '✓ Salvar vídeo';
+  return precoVideo > 0 ? `✓ Liberar vídeo · ${reais(precoVideo)}` : '✓ Liberar vídeo';
+}
+
+// ---------- código de acesso guardado no celular (pago ou cortesia) ----------
+// {codigo, expira, usos (null = vídeos à vontade), restam}
+
+const dataCurta = (iso) => new Date(iso).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+/** Código cortesia "nunca vence" (o servidor usa 31/12/2099). */
+export const nuncaVence = (expira) => new Date(expira).getUTCFullYear() >= 2099;
+/** Código com número de vídeos contado (cortesia de amigo). */
+export const limitado = (p) => p?.usos != null;
+/** Ainda libera: dentro da validade e, se tiver limite, com vídeo sobrando. */
+export const passeVale = (p, agora = Date.now()) => !!p && Date.parse(p.expira) > agora && !(limitado(p) && !(p.restam > 0));
+
+/** Linha da prévia para quem tem código válido. */
+export function textoPasse(p, agora = Date.now()) {
+  const ate = nuncaVence(p.expira) ? '' : ` até ${dataCurta(p.expira)}`;
+  if (limitado(p)) return `✓ Seu código libera mais ${p.restam} ${p.restam === 1 ? 'vídeo' : 'vídeos'}${ate}.`;
+  if (nuncaVence(p.expira)) return '✓ Seu código libera vídeos à vontade.';
+  const d = Math.ceil((Date.parse(p.expira) - agora) / 86_400_000);
+  return d <= 3
+    ? `✓ Seu pacote vence em ${d} ${d === 1 ? 'dia' : 'dias'} (${dataCurta(p.expira)}).`
+    : `✓ Seu pacote vale até ${dataCurta(p.expira)}.`;
+}
+
+/** Aviso na prévia para quem não tem pacote: a prévia é grátis e quanto custa o vídeo limpo. */
+export function textoPreviaGratis(precos) {
+  const v = Number(precos?.video);
+  const p = Number(precos?.pacote);
+  if (!(v > 0)) return 'Prévia grátis. O vídeo limpo, com o placar, sai depois do Pix.';
+  const pacote = p > 0 ? ` ou vídeos à vontade por 30 dias (${reais(p)})` : '';
+  return `Prévia grátis. O vídeo limpo, com o placar, sai por ${reais(v)}${pacote}.`;
+}
+
+/** Preços guardados do último /planos (para mostrar mesmo sem internet). */
+export function lerPrecos(txt) {
+  try {
+    const p = JSON.parse(txt || 'null');
+    return p && Number(p.video) > 0 ? { video: Number(p.video), pacote: Number(p.pacote) || 0 } : null;
+  } catch { return null; }
+}
+
+/** Mensagem para a pessoa mandar o código do pacote para o próprio WhatsApp. */
+export function mensagemCodigo(codigo, expira, aparelhos = 0, site = 'https://contadorstrike.app/?camera=1') {
+  const ate = new Date(expira).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  const cel = aparelhos > 0 ? ` em até ${aparelhos} ${aparelhos === 1 ? 'celular' : 'celulares'}` : '';
+  return [
+    `Meu código do Contador Strike: ${codigo}`,
+    `Vale até ${ate}${cel}.`,
+    `Para usar em outro celular: abra ${site}, grave, toque em Liberar vídeo e depois em "Tenho cupom ou código".`,
+  ].join('\n');
+}
+
+// ---------- Pix em andamento (protege quem paga e o navegador fecha no app do banco) ----------
+// Antes de mandar a pessoa ao banco, o app guarda o vídeo no celular e anota o Pix aqui.
+// Ao voltar (mesmo se o navegador tiver fechado), confere o pagamento e libera.
+
+const VALE_MS = 7 * 86_400_000; // igual ao tempo que o vídeo fica guardado
+
+export function novoPendente(cob, videoId, produto, agora = Date.now()) {
+  return {
+    id: String(cob.id), video: videoId, produto,
+    valor: Number(cob.valor) || 0, copiaECola: cob.copiaECola || '', qrPng: cob.qrPng || '',
+    expiraEm: cob.expiraEm || new Date(agora + 30 * 60_000).toISOString(), criado: agora,
+  };
+}
+
+export function lerPendente(txt, agora = Date.now()) {
+  try {
+    const p = JSON.parse(txt || 'null');
+    if (!p || !/^[\w-]{1,40}$/.test(String(p.id)) || !p.video) return null;
+    if (!(agora - Number(p.criado) < VALE_MS)) return null; // velho demais: o vídeo já sumiu
+    return p;
+  } catch { return null; }
+}
+
+/**
+ * Depois de consultar o Pix guardado: 'pago' (libera), 'esperar' (ainda dá para pagar este Pix)
+ * ou 'vencido' (não foi pago e não dá mais: precisa gerar outro).
+ */
+export function situacaoPendente(p, pago, agora = Date.now()) {
+  if (pago) return 'pago';
+  return agora < Date.parse(p.expiraEm) ? 'esperar' : 'vencido';
+}

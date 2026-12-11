@@ -134,3 +134,12 @@ test('parcial de 2:30: 3 colunas, termina em 2:30 e média sobre 2,5 min', () =>
   assert.equal(n.durationMin, 2.5);
   assert.equal(n.events.length, 0);
 });
+
+test('melhorJanela acha o trecho com mais cantos do tamanho pedido', async () => {
+  const { melhorJanela } = await import('../logic.js');
+  const ev = [5, 10, 130, 131, 132, 133, 140, 300];
+  assert.deepEqual(melhorJanela(ev, 360, 60), { ini: 80.5, fim: 140.5, n: 5 });
+  assert.equal(melhorJanela(ev, 360, 300).n, 8); // janela grande pega tudo
+  assert.equal(melhorJanela(ev, 50, 60), null); // vídeo menor que o trecho
+  assert.equal(melhorJanela([], 360, 60), null); // nenhum canto
+});

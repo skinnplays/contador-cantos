@@ -4,6 +4,24 @@ name = "contador-strike-pix"
 main = "worker.js"
 compatibility_date = "2026-11-01"
 
+# códigos do pacote 30 dias, vendas por cupom
+[[kv_namespaces]]
+binding = "PASSES"
+id = "9ed12bce3a744bc68870d63e56e4f42a"
+
+# divulgadores, cliques, vendas e repasses (painel dos divulgadores)
+# criar uma vez: npx wrangler d1 create contador-strike  -> copie o database_id para cá
+# tabelas:       npx wrangler d1 execute contador-strike --remote --file=schema.sql
+[[d1_databases]]
+binding = "DB"
+database_name = "contador-strike"
+database_id = "COLE_AQUI_O_ID_DO_D1"
+
 [vars]
 # sites que podem pedir cobrança (o app no ar e os endereços de teste)
-ORIGENS = "https://contadorstrike.app,https://192.168.15.3:5443,http://localhost:5077"
+ORIGENS = "https://contadorstrike.app,https://192.168.15.3:5443,https://192.168.15.5:5443,http://localhost:5077"
+# preços em reais (mudar aqui e rodar `npx wrangler deploy`)
+PRECO_VIDEO = "1"
+PRECO_PACOTE = "19.90"
+# cupom -> preço do pacote com o cupom (reserva: com o D1 ligado, vale o que está no painel do dono)
+CUPONS = '{"ARQUEIRO": 14.90}'

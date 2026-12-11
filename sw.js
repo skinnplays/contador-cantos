@@ -1,8 +1,8 @@
 // Busca sempre a versão mais nova na internet. Sem sinal (ou se demorar mais de 4 s),
 // usa a cópia guardada, assim o app funciona offline e as atualizações chegam na hora.
-const CACHE = 'contador-cantos-v61';
+const CACHE = 'contador-cantos-v74';
 const ASSETS = [
-  './', 'index.html', 'styles.css', 'app.js', 'logic.js', 'offers.js', 'share.js', 'tour.js', 'install-art.js', 'history.js', 'count.js', 'camera.js', 'vendor/mediabunny.js', 'anton-latin.woff2', 'manifest.webmanifest',
+  './', 'index.html', 'styles.css', 'app.js', 'logic.js', 'offers.js', 'share.js', 'tour.js', 'install-art.js', 'history.js', 'count.js', 'camera.js', 'cobranca.js', 'videos-salvos.js', 'vendor/mediabunny.js', 'anton-latin.woff2', 'manifest.webmanifest',
   'logo-96.png', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png',
 ];
 const TIMEOUT_MS = 4000;
@@ -53,4 +53,42 @@ self.addEventListener('fetch', (e) => {
       return cached || Response.error();
     }
   })());
+});
+
+// Vídeos da parcial guardados para liberar depois: quando a internet volta (Android),
+// avisa que há vídeos esperando o Pix. O app registra este aviso ao guardar sem internet.
+function contarVideosPendentes() {
+  return new Promise((resolve) => {
+    const r = indexedDB.open('contador-strike-videos', 1);
+    r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains('videos')) r.result.createObjectStore('videos', { keyPath: 'id' }); };
+    r.onerror = () => resolve(0);
+    r.onsuccess = () => {
+      const db = r.result;
+      try {
+        const g = db.transaction('videos').objectStore('videos').getAll();
+        g.onsuccess = () => { db.close(); resolve(g.result.filter((v) => !v.pago).length); };
+        g.onerror = () => { db.close(); resolve(0); };
+      } catch { db.close(); resolve(0); }
+    };
+  });
+}
+
+self.addEventListener('sync', (e) => {
+  if (e.tag !== 'videos-pendentes') return;
+  e.waitUntil((async () => {
+    const n = await contarVideosPendentes();
+    if (!n || self.Notification?.permission !== 'granted') return;
+    await self.registration.showNotification('Vídeos da roda esperando', {
+      body: n === 1 ? 'Você tem 1 vídeo da parcial para liberar. Toque para abrir.' : `Você tem ${n} vídeos da parcial para liberar. Toque para abrir.`,
+      icon: 'icon-192.png',
+      tag: 'videos-pendentes',
+      data: { url: './?camera=1&videos=1' },
+    });
+  })());
+});
+
+self.addEventListener('notificationclick', (e) => {
+  if (e.notification.tag !== 'videos-pendentes') return;
+  e.notification.close();
+  e.waitUntil(self.clients.openWindow(e.notification.data?.url || './?camera=1&videos=1'));
 });

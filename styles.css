@@ -701,12 +701,32 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
 }
 .cam-qual button[aria-checked="true"] { background: var(--brand); border-color: var(--brand); color: #fff; }
 .cam-qual button[hidden] { display: none; }
+/* gravação livre: limite, botão de parar e tamanho do melhor trecho */
+.cam-limite-info { margin: -2px 0 0; color: #9dbdb7; font-size: .82rem; line-height: 1.3; }
+.cam.digitando .cam-limite-info { display: none; }
+.cam-parar {
+  position: absolute; z-index: 2; top: calc(12px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+  padding: 10px 18px; border-radius: 999px; border: 2px solid #fff; background: rgba(214, 48, 49, .92);
+  color: #fff; font: 800 1rem/1 system-ui, sans-serif; white-space: nowrap;
+}
+.cam-parar[hidden] { display: none; }
+.cam-janela { width: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; }
+.cam-janela[hidden], .cam-janela button[hidden] { display: none; }
+.cam-janela span { color: #c9dcd8; font-size: .9rem; }
+.cam-janela button {
+  padding: 6px 10px; border-radius: 999px; font: 700 .9rem/1 system-ui, sans-serif;
+  border: 1px solid rgba(255, 255, 255, .35); background: transparent; color: #f1f7f5;
+}
+.cam-janela button[aria-checked="true"] { background: var(--accent); border-color: var(--accent); color: #2b1d00; }
 .cam-qual button:disabled { opacity: .5; }
 .cam-pv.deitado { aspect-ratio: 16 / 9; height: auto; width: min(100%, calc(52vh * 16 / 9)); }
 .cam-foco-anel {
   position: absolute; z-index: 2; width: 76px; height: 76px; margin: -38px 0 0 -38px; pointer-events: none;
   border: 2px solid var(--accent); border-radius: 50%; animation: foco-anel .9s ease-out forwards;
 }
+/* o app está procurando o foco: o anel fica piscando até travar */
+.cam-foco-anel.focando { animation: foco-procura .5s ease-in-out infinite alternate; }
+@keyframes foco-procura { from { transform: scale(1); opacity: 1; } to { transform: scale(.82); opacity: .55; } }
 @keyframes foco-anel { from { transform: scale(1.4); opacity: 1; } 60% { transform: scale(1); opacity: 1; } to { opacity: 0; } }
 .cam-close {
   position: absolute; top: calc(10px + env(safe-area-inset-top)); right: 10px; z-index: 2;
@@ -727,9 +747,23 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
   flex: 1; min-width: 0; font: inherit; font-size: 1rem; padding: 10px 12px; border-radius: 12px;
   background: var(--surface); color: var(--text); border: 1px solid var(--line);
 }
+/* digitando o nome: painel no topo (o teclado cobre a parte de baixo), com prévia e "Pronto" */
+.cam-nome-previa, .cam-pronto { display: none; }
+.cam.digitando .cam-setup {
+  position: absolute; z-index: 3; left: 0; right: 0; top: calc(10px + env(safe-area-inset-top));
+  margin: 0 12px; max-width: 560px; margin-inline: auto; width: calc(100% - 24px);
+}
+.cam.digitando .cam-ajustes, .cam.digitando .cam-ajustes-btn, .cam.digitando .cam-rec, .cam.digitando .cam-videos { display: none; }
+.cam.digitando .cam-nome-previa { display: block; margin: 0; color: #c9dcd8; font-size: .95rem; line-height: 1.35; overflow-wrap: anywhere; }
+.cam.digitando .cam-nome-previa b { color: #fff; }
+.cam.digitando .cam-pronto { display: block; width: 100%; padding: 12px; font-size: 1.05rem; }
 .cam-logo-row { display: flex; gap: 8px; }
 .cam-logo-row .btn { padding: 10px; font-size: .95rem; }
-.cam-rec { width: 100%; padding: 14px; font-size: 1.1rem; }
+.cam-rec { width: 100%; padding: 18px; font-size: 1.35rem; font-weight: 900; letter-spacing: .04em; }
+/* ajustes que quase ninguém mexe ficam guardados num botão só */
+.cam-ajustes-btn { border: 0; background: none; color: #c9dcd8; font: inherit; font-size: .9rem; text-decoration: underline; padding: 4px; }
+.cam-ajustes { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; border-top: 1px solid var(--line); }
+.cam-ajustes[hidden] { display: none; }
 .cam-count { display: flex; gap: 10px; height: clamp(96px, 20vh, 150px); }
 .cam-count[hidden], .cam-setup[hidden], .cam-previa[hidden] { display: none; }
 .cam-count .btn.plus { flex: 1; }
@@ -773,7 +807,16 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
   position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%); z-index: 3;
   padding: 14px 22px; border-radius: 28px; border: 0; background: rgba(0, 0, 0, .7); color: #fff; font-weight: 800; font-size: 1.05rem;
 }
-.cam-pv-replay[hidden], .cam-export[hidden], .cam-tl[hidden], .cam-corte[hidden], .cam-pv-row[hidden], .cam-todo[hidden] { display: none; }
+.cam-pv-replay[hidden], .cam-export[hidden], .cam-tl[hidden], .cam-corte[hidden], .cam-pv-row[hidden], .cam-todo[hidden],
+.cam-editar[hidden], .cam-discard[hidden], .cam-pv-info:empty { display: none; }
+/* prévia: um botão grande, o resto escondido */
+.cam-pv-row { width: 100%; max-width: 420px; display: flex; flex-direction: column; gap: 8px; }
+.cam-approve { width: 100%; padding: 16px; font-size: 1.2rem; font-weight: 800; }
+.cam-editar { width: 100%; padding: 10px; font-size: .95rem; }
+.cam-discard { border: 0; background: none; color: #9dbdb7; font: inherit; font-size: .9rem; text-decoration: underline; padding: 8px; }
+.cam-corte { padding: 8px; border-radius: 12px; background: rgba(255, 255, 255, .05); }
+.cam-pv-info.ok { color: var(--accent); font-weight: 800; font-size: 1rem; }
+.cam-corte-dica { margin: 4px 0 0; color: #c9dcd8; font-size: .85rem; }
 .cam-tl { width: 100%; display: flex; align-items: center; gap: 8px; }
 .cam-tl button {
   flex: none; width: 44px; height: 44px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, .25);
@@ -787,12 +830,12 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
 .cam-tl-tempo { flex: none; color: #f1f7f5; font-size: .85rem; font-variant-numeric: tabular-nums; }
 .cam-corte { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .cam-corte .btn { padding: 10px; font-size: .95rem; }
-.cam-corte-info { margin: 0; text-align: center; color: #f1f7f5; font-size: .9rem; }
+.cam-corte-info { margin: 0; text-align: center; color: #f1f7f5; font-size: 1rem; font-weight: 700; }
 .cam-todo { border: 0; background: none; color: var(--accent); font-weight: 700; text-decoration: underline; padding: 6px; }
 .cam-export { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .cam-export-txt { margin: 0; text-align: center; color: #f1f7f5; font-weight: 700; }
 .cam-pix { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
-.cam-pix[hidden], .cam-pix-qr[hidden], .cam-pv-info[hidden] { display: none; }
+.cam-pix[hidden], .cam-pix-qr[hidden], .cam-pix-codigo[hidden], .cam-pv-info[hidden] { display: none; }
 .cam-previa.pagando .cam-pv { height: min(24vh, calc((100vw - 24px) * 16 / 9)); }
 .cam-previa.pagando .cam-pv.deitado { height: auto; width: min(100%, calc(24vh * 16 / 9)); }
 .cam-previa.pagando .cam-pv-cover { font-size: .5rem; letter-spacing: 0; }
@@ -805,6 +848,56 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
 }
 .cam-pix .btn { width: 100%; padding: 12px; }
 .cam-pix-st { margin: 0; color: #f1f7f5; font-weight: 700; min-height: 1.3em; }
+/* planos: pacote 30 dias / só este vídeo, cupom e "já tenho código" */
+.cam-pix-planos, .cam-pix-pagar, .cam-pix-feito { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.cam-pix-planos[hidden], .cam-pix-pagar[hidden], .cam-pix-feito[hidden], .cam-pix-cancelar[hidden] { display: none; }
+.cam-pix .cam-plano { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 16px; font-size: 1.1rem; text-align: left; }
+.cam-plano b { white-space: nowrap; font-size: 1.2rem; }
+.cam-pix .cam-plano-pacote { background: var(--accent); border-color: var(--accent); color: #2b1d00; box-shadow: 0 0 0 3px rgba(242, 193, 78, .3); }
+.cam-planos-extra { width: 100%; display: flex; flex-direction: column; gap: 8px; }
+.cam-planos-extra:empty { display: none; }
+.cam-plano s { opacity: .7; font-weight: 400; font-size: .9rem; margin-right: 4px; }
+/* pagar: passos numerados (o QR Code só serve para pagar de outro celular) */
+.cam-pix-passos { width: 100%; margin: 0; padding-left: 1.6em; text-align: left; color: #f1f7f5; font-size: 1rem; line-height: 1.4; display: flex; flex-direction: column; gap: 6px; }
+.cam-pix-passos li::marker { font-weight: 900; color: var(--accent); }
+.cam-pix-outro { width: 100%; color: #c9dcd8; }
+.cam-pix-outro summary { cursor: pointer; padding: 6px 0; text-decoration: underline; font-size: .9rem; }
+.cam-pix-outro .cam-pix-qr:not([hidden]) { display: block; margin: 6px auto 0; }
+.cam-pix-linha { width: 100%; display: flex; gap: 8px; }
+.cam-pix .cam-pix-linha .btn { width: auto; flex: none; padding: 10px 14px; }
+.cam-pix-linha input {
+  flex: 1; min-width: 0; font: 1rem/1.2 system-ui, sans-serif; padding: 10px; border-radius: 10px; text-transform: uppercase;
+  border: 1px solid rgba(255, 255, 255, .25); background: rgba(255, 255, 255, .06); color: #f1f7f5;
+}
+.cam-pix-temcod { width: 100%; color: #c9dcd8; text-align: left; }
+.cam-pix-temcod summary { cursor: pointer; padding: 6px 0; text-align: center; text-decoration: underline; font-size: .9rem; }
+.cam-pix-anote { margin: 0; color: #c9dcd8; }
+.cam-pix-cod { display: inline-block; margin: 4px 0; font: 700 1.5rem/1.2 ui-monospace, monospace; color: #fff; letter-spacing: .06em; user-select: all; }
+.cam-videos { width: 100%; padding: 10px; font-size: .95rem; }
+.cam-videos[hidden], .cam-depois[hidden], .cam-lembrete[hidden], .cam-lista[hidden] { display: none; }
+.cam-depois { width: 100%; padding: 10px; font-size: .95rem; }
+.cam-lembrete { width: 100%; display: flex; flex-direction: column; align-items: stretch; gap: 8px; text-align: center; }
+.cam-lembrete-tit { margin: 0; color: var(--accent); font-weight: 800; font-size: 1.1rem; }
+.cam-lembrete-txt { margin: 0; color: #f1f7f5; font-size: .92rem; }
+.cam-lembrete-hora { display: flex; align-items: center; justify-content: center; gap: 10px; color: #f1f7f5; font-weight: 700; }
+.cam-hora { font: inherit; font-size: 1.2rem; padding: 6px 10px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, .3); background: rgba(255, 255, 255, .08); color: #fff; color-scheme: dark; }
+.cam-lembrete .btn { padding: 12px; }
+.cam-lista {
+  position: relative; z-index: 1; width: 100%; max-width: 520px; flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 10px; padding: 64px 14px 16px; color: #f1f7f5;
+}
+.cam-lista-tit { margin: 0; font-size: 1.3rem; }
+.cam-lista-sub { margin: 0; color: #c9dcd8; font-size: .9rem; }
+.cam-lista-itens { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.cam-item { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 14px; background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .14); }
+.cam-item-info { display: flex; flex-direction: column; gap: 2px; }
+.cam-item-info span { color: #c9dcd8; font-size: .88rem; }
+.cam-item-info .cam-item-pago { color: var(--brand); font-weight: 700; }
+.cam-item-info .cam-item-pend { color: var(--accent); font-weight: 700; }
+.cam-item-acoes { display: flex; gap: 8px; }
+.cam-item-acoes .btn { flex: 1; padding: 10px; }
+.cam-item-acoes .btn.ghost { flex: 0 0 34%; }
+.cam-lista .cam-lista-voltar { flex: none; padding: 12px; margin-top: 4px; }
 .cam-export-video { position: fixed; left: 0; top: 0; width: 2px; height: 2px; opacity: 0; pointer-events: none; }
 .cam-previa .row .btn { padding: 14px; }
 @media (prefers-reduced-motion: reduce) { .cam-pv-mark { animation-duration: 20s; } }
@@ -828,3 +921,15 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
   .cam-pv.deitado { height: auto; width: min(58vw, calc((100vh - 24px) * 16 / 9)); }
   .cam-pv-ctl { width: min(360px, 40vw); }
 }
+
+/* aviso de vídeos da parcial guardados para liberar depois */
+.videos-aviso {
+  display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; margin: 0 0 10px; border-radius: 14px;
+  background: var(--surface); color: var(--text); border: 1.5px solid var(--accent);
+}
+.videos-aviso span { flex: 1; min-width: 0; font-weight: 700; font-size: .95rem; line-height: 1.25; }
+.videos-aviso .btn { flex: none; width: auto; padding: 10px 18px; }
+.videos-aviso-x { flex: none; border: 0; background: none; color: var(--muted); font-size: 1.1rem; width: 36px; height: 36px; }
+
+/* ?debug=1: informações do foco da câmera */
+.cam-debug { position: absolute; z-index: 6; top: calc(64px + env(safe-area-inset-top)); left: 8px; max-width: calc(100% - 16px); margin: 0; padding: 8px; border-radius: 8px; background: rgba(0, 0, 0, .8); color: #7CFC9A; font: 12px/1.35 ui-monospace, monospace; white-space: pre-wrap; pointer-events: none; }

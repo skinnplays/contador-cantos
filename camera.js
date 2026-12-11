@@ -6,14 +6,57 @@
 // Depois de gravar aparece a PRÉVIA, propositalmente ruim (borrada, com "PRÉVIA" passeando
 // e o placar coberto), para não servir se alguém gravar a tela. O vídeo limpo só sai ao aprovar.
 import * as L from './logic.js';
+import * as VS from './videos-salvos.js';
+import * as CB from './cobranca.js';
 
 // Cobrança Pix (R$ 1 por gravação, via Mercado Pago, servidor em pix-worker/).
 // Vazio = sem cobrança (fase de teste). Preencher com o endereço do servidor ao ligar.
-// Teste: abrir o app com ?pix=fake simula um pagamento; ?pix=<endereço> usa outro servidor; ?pix=0 volta ao normal.
-const PIX_API = '';
+// Teste (só no PC ou na rede de casa, nunca no site): ?pix=fake simula um pagamento;
+// ?pix=<endereço> usa outro servidor; ?pix=0 volta ao normal.
+const PIX_API = 'https://contador-strike-pix.contadorstrike.workers.dev';
 const PIX_KEY = 'contador-cantos.pix-api';
-const pixApi = () => lerPref(PIX_KEY, '') || PIX_API;
+const pixApi = () => CB.escolherPixApi(location.hostname, lerPref(PIX_KEY, ''), PIX_API);
+// Pix gerado e ainda não confirmado (o vídeo fica guardado até o pagamento cair)
+const PEND_KEY = 'contador-cantos.pix-pendente';
+// últimos preços vistos (para mostrar no botão e na prévia, mesmo sem internet)
+const PRECOS_KEY = 'contador-cantos.precos';
+const precosSalvos = () => CB.lerPrecos(lerPref(PRECOS_KEY, ''));
+const lerPendente = () => CB.lerPendente(lerPref(PEND_KEY, ''));
+function limparPendente() { try { localStorage.removeItem(PEND_KEY); } catch { /* ok */ } }
 const cobrando = () => !!pixApi();
+
+// Pacote 30 dias ilimitado: o código de acesso fica guardado neste celular e funciona sem
+// internet até vencer. Sem renovação automática: quando vence, a pessoa compra outro.
+const PASSE_KEY = 'contador-cantos.passe';
+const APARELHO_KEY = 'contador-cantos.aparelho';
+const CUPOM_KEY = 'contador-cantos.cupom';
+const DIA_MS = 86_400_000;
+const lerPasse = () => { try { return JSON.parse(localStorage.getItem(PASSE_KEY) || 'null'); } catch { return null; } };
+const passeAtivo = () => CB.passeVale(lerPasse());
+// código com limite de vídeos: cada vídeo liberado gasta 1, conferido no servidor (precisa de internet)
+const passeLimitado = () => passeAtivo() && CB.limitado(lerPasse());
+const precisaPagar = () => cobrando() && !pago && !passeAtivo();
+// ainda falta liberar (pagando ou gastando 1 do código com limite)
+const precisaLiberar = () => cobrando() && !pago && (!passeAtivo() || passeLimitado());
+const reais = (v) => `R$ ${Number(v).toFixed(2).replace('.', ',').replace(/,00$/, '')}`;
+const dataCurta = (iso) => new Date(iso).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+// r: resposta do servidor ({usos, restam} só nos códigos com limite de vídeos)
+function guardarPasse(codigo, expira, r = {}) {
+  salvarPref(PASSE_KEY, JSON.stringify({ codigo, expira, usos: r.usos ?? null, restam: r.restam ?? null }));
+}
+function aparelho() {
+  let id = lerPref(APARELHO_KEY, '');
+  if (!id) { id = VS.novoId(); salvarPref(APARELHO_KEY, id); }
+  return id;
+}
+// texto da prévia sobre a cobrança (pacote ativo, perto de vencer, vencido ou avulso)
+function textoCobranca() {
+  const p = lerPasse();
+  if (passeAtivo()) return CB.textoPasse(p);
+  const gratis = CB.textoPreviaGratis(precosSalvos());
+  if (p && CB.limitado(p) && Date.parse(p.expira) > Date.now()) return `Seu código já liberou todos os vídeos dele. ${gratis}`;
+  return p ? `Seu pacote venceu em ${dataCurta(p.expira)}. ${gratis}` : gratis;
+}
 
 const LOGO_KEY = 'contador-cantos.criatorio-logo';
 const QUAL_KEY = 'contador-cantos.camera-qualidade';
@@ -63,13 +106,27 @@ let recIni = 0;
 let pvDur = 0; // duração da prévia (s)
 let corte = { ini: 0, fim: 0 }; // trecho escolhido (s)
 let exportando = null; // preparação do trecho em andamento
+let salvoId = null; // vídeo aberto da lista "para liberar depois"
+let gravId = null; // id desta gravação (o código com limite não gasta de novo o mesmo vídeo)
+let autoId = null; // vídeo guardado sozinho antes de ir pagar no banco (some depois de entregue)
+let ident = null; // ave / proprietário / espécie gravados junto (vídeo guardado)
 let pago = null; // id do Pix pago para esta gravação (libera todas as exportações dela)
 let hctx = null; // camada do placar na tela (não gravada)
 let eventos = []; // momento (s no vídeo) de cada canto marcado
 let sessDur = 0; // duração da parcial (s)
 let offsetEv = 0;
 let rafPv = 0;
-let melhor = null; // melhor minuto { ini, fim, n }
+let melhor = null; // melhor trecho do tamanho escolhido { ini, fim, n }
+// Gravação livre: grava até o limite (ou até tocar em Parar); depois escolhe o trecho.
+const LIMITE_KEY = 'contador-cantos.camera-limite';
+const LIMITES = [5, 10, 15]; // minutos
+const JANELAS = [60, 120, 180, 300]; // tamanhos de trecho sugeridos (s)
+let limiteMin = 10;
+let janela = 60; // tamanho do melhor trecho (s)
+let evLive = []; // cantos da gravação em andamento (s desde o início do vídeo)
+let editando = false; // a parte de escolher outro trecho está aberta
+let semInternet = false; // o Pix não carregou: oferece guardar e pagar depois
+const APAGAR = 'Apagar este vídeo';
 // Formato do vídeo: segue o celular (em pé ou deitado) até começar a gravar, depois fica fixo.
 let qual = QUALIDADES[lerPref(QUAL_KEY, 'fhd')] ? lerPref(QUAL_KEY, 'fhd') : 'fhd';
 let horiz = false;
@@ -78,6 +135,11 @@ let H = 1280;
 let ESC = QUALIDADES[qual].esc;
 // Ajustes da câmera (lente, zoom, foco, luz, lanterna): só o que o aparelho oferece aparece na tela.
 let track = null;
+// 60 quadros por segundo quando a câmera do celular aguenta (na mesma resolução); senão 30.
+let fps = 30;
+let fpsRec = 30; // do vídeo que está na prévia
+let basicas = {}; // resolução e fps que valem mesmo quando o usuário mexe em zoom/luz/foco
+const taxa = (f) => Math.round(QUALIDADES[qual].bitrate * (f > 30 ? 1.5 : 1));
 let ajuste = null;
 let aba = '';
 let lentes = []; // câmeras traseiras: { id, nome }
@@ -135,6 +197,7 @@ function montar() {
         <button type="button" class="cam-tab" data-aba="zoom" aria-expanded="false">1×</button>
         <button type="button" class="cam-tab" data-aba="luz" aria-expanded="false" hidden>Luz</button>
         <button type="button" class="cam-tab cam-torch" aria-pressed="false" hidden>Lanterna</button>
+        <button type="button" class="cam-tab cam-foco-solta" aria-label="Foco travado. Toque para voltar ao foco automático" hidden>🔒 Foco ✕</button>
       </div>
       <div class="cam-painel" hidden>
         <div class="cam-painel-topo"><span class="cam-chips"></span><output class="cam-valor"></output></div>
@@ -147,6 +210,11 @@ function montar() {
         <input class="cam-bird" type="text" maxlength="40" placeholder="Nome da ave" aria-label="Nome da ave" enterkeyhint="done">
         <input class="cam-owner" type="text" maxlength="40" placeholder="Proprietário" aria-label="Proprietário" enterkeyhint="done">
       </div>
+      <p class="cam-nome-previa" aria-live="polite"></p>
+      <button type="button" class="btn primary cam-pronto">✓ Pronto</button>
+      <button type="button" class="btn primary cam-rec">● GRAVAR</button>
+      <button type="button" class="cam-ajustes-btn" aria-expanded="false"></button>
+      <div class="cam-ajustes" hidden>
       <div class="cam-logo-row">
         <button type="button" class="btn ghost cam-logo">Logo do criatório</button>
         <button type="button" class="btn ghost cam-logo-del" hidden>Tirar logo</button>
@@ -158,11 +226,24 @@ function montar() {
         <button type="button" role="radio" data-q="fhd">Full HD</button>
         <button type="button" role="radio" data-q="uhd" hidden>4K</button>
       </div>
-      <button type="button" class="btn primary cam-rec">● Gravar</button>
+      <div class="cam-qual cam-limite" role="radiogroup" aria-label="Tempo máximo de gravação">
+        <span>Gravar até</span>
+        ${LIMITES.map((m) => `<button type="button" role="radio" data-l="${m}">${m} min</button>`).join('')}
+      </div>
+      <p class="cam-limite-info"></p>
+      </div>
+      <button type="button" class="btn ghost cam-videos" hidden>📼 Vídeos para liberar</button>
     </div>
+    <button type="button" class="cam-parar" hidden>■ Parar gravação</button>
     <div class="cam-count" hidden>
       <button type="button" class="btn minus cam-minus" aria-label="−1 canto (retirar)">−1</button>
       <button type="button" class="btn plus cam-plus" aria-label="+1 canto"><span class="plus-big">+1</span> <span class="plus-sub">canto</span></button>
+    </div>
+    <div class="cam-lista" hidden>
+      <h2 class="cam-lista-tit">Vídeos para liberar</h2>
+      <p class="cam-lista-sub"></p>
+      <ul class="cam-lista-itens"></ul>
+      <button type="button" class="btn ghost cam-lista-voltar">Voltar para a câmera</button>
     </div>
     <div class="cam-previa" hidden>
       <div class="cam-pv">
@@ -180,48 +261,100 @@ function montar() {
         <span class="cam-tl-tempo">0:00 / 0:00</span>
         <button type="button" class="cam-tl-som" aria-label="Som" aria-pressed="true">🔊</button>
       </div>
-      <div class="cam-corte">
+      <p class="cam-corte-info"></p>
+      <p class="cam-pv-info"></p>
+      <div class="cam-pv-row">
+        <button type="button" class="btn primary cam-approve">Liberar vídeo</button>
+        <button type="button" class="btn ghost cam-editar" aria-expanded="false">✂ Escolher outro trecho</button>
+      </div>
+      <div class="cam-corte" hidden>
+        <div class="cam-janela" role="radiogroup" aria-label="Tamanho do melhor trecho">
+          <span>Melhor trecho de</span>
+          ${JANELAS.map((j) => `<button type="button" role="radio" data-j="${j}">${j / 60} min</button>`).join('')}
+        </div>
+        <button type="button" class="cam-todo" hidden>Usar o vídeo todo</button>
+        <p class="cam-corte-dica">Ou pause no ponto que quiser e toque:</p>
         <div class="row">
           <button type="button" class="btn ghost cam-ini">⇤ Início aqui</button>
           <button type="button" class="btn ghost cam-fim">Fim aqui ⇥</button>
         </div>
-        <p class="cam-corte-info"></p>
         <button type="button" class="btn ghost cam-melhor" hidden></button>
-        <button type="button" class="cam-todo" hidden>Usar o vídeo todo</button>
       </div>
-      <p class="cam-pv-info"></p>
+      <button type="button" class="btn ghost cam-depois" hidden>⏳ Liberar depois (sem internet agora)</button>
+      <div class="cam-lembrete" hidden>
+        <p class="cam-lembrete-tit">✓ Vídeo guardado no celular</p>
+        <p class="cam-lembrete-txt">Pague e libere quando tiver internet, em <b>Vídeos para liberar</b>. Fica guardado por ${VS.VALIDADE_DIAS} dias.</p>
+        <label class="cam-lembrete-hora">Lembrar às <input type="time" class="cam-hora"></label>
+        <button type="button" class="btn primary cam-agenda">📅 Pôr lembrete na agenda</button>
+        <button type="button" class="btn ghost cam-nova">Nova parcial</button>
+      </div>
       <div class="cam-pix" hidden>
-        <p class="cam-pix-tit">Pague <b>R$ 1</b> no Pix para liberar o vídeo</p>
-        <img class="cam-pix-qr" alt="QR Code do Pix" width="200" height="200" hidden>
-        <input class="cam-pix-codigo" type="text" readonly aria-label="Código Pix copia e cola">
-        <button type="button" class="btn primary cam-pix-copiar">Copiar código Pix</button>
+        <div class="cam-pix-planos">
+          <p class="cam-pix-tit">Escolha uma opção:</p>
+          <button type="button" class="btn primary cam-plano cam-plano-pacote"><span>⭐ 30 dias, vídeos à vontade</span><b class="cam-preco-pacote"></b></button>
+          <div class="cam-planos-extra"></div>
+          <button type="button" class="btn primary cam-plano cam-plano-video"><span>Só este vídeo</span><b class="cam-preco-video"></b></button>
+          <details class="cam-pix-temcod">
+            <summary>Tenho cupom ou código</summary>
+            <div class="cam-pix-linha">
+              <input class="cam-cupom" type="text" placeholder="Digite aqui" autocapitalize="characters" autocomplete="off" maxlength="20" aria-label="Cupom de desconto ou código do pacote">
+              <button type="button" class="btn ghost cam-cupom-ok">Usar</button>
+            </div>
+          </details>
+        </div>
+        <div class="cam-pix-pagar" hidden>
+          <p class="cam-pix-tit">Pague <b class="cam-pix-valor"></b> no Pix</p>
+          <ol class="cam-pix-passos">
+            <li><button type="button" class="btn primary cam-pix-copiar">Copiar código Pix</button></li>
+            <li>Abra o <b>app do seu banco</b>, vá em <b>Pix</b> e depois em <b>Pix Copia e Cola</b>.</li>
+            <li>Cole o código e pague.</li>
+            <li><b>Volte para cá.</b> O vídeo fica pronto sozinho.</li>
+          </ol>
+          <input class="cam-pix-codigo" type="text" readonly aria-label="Código Pix copia e cola" hidden>
+          <details class="cam-pix-outro">
+            <summary>Vai pagar com outro celular? Mostrar QR Code</summary>
+            <img class="cam-pix-qr" alt="QR Code do Pix" width="200" height="200" hidden>
+          </details>
+        </div>
+        <div class="cam-pix-feito" hidden>
+          <p class="cam-pix-tit">✓ Pago! Vídeos à vontade até <b class="cam-pix-ate"></b></p>
+          <p class="cam-pix-anote">Tire um print desta tela. Com este código você usa em outro celular:<br><b class="cam-pix-cod"></b></p>
+          <button type="button" class="btn ghost cam-pix-zap">📲 Mandar o código para o meu WhatsApp</button>
+          <button type="button" class="btn primary cam-pix-continuar">Continuar</button>
+        </div>
         <p class="cam-pix-st" role="status"></p>
-        <button type="button" class="btn ghost cam-pix-cancelar">Cancelar</button>
+        <button type="button" class="btn ghost cam-pix-cancelar">Voltar</button>
       </div>
       <div class="cam-export" hidden>
         <p class="cam-export-txt"></p>
         <button type="button" class="btn ghost cam-export-cancel">Cancelar</button>
       </div>
-      <div class="row cam-pv-row">
-        <button type="button" class="btn ghost cam-discard">Descartar</button>
-        <button type="button" class="btn primary cam-approve">Aprovar e salvar</button>
-      </div>
+      <button type="button" class="cam-discard">Apagar este vídeo</button>
       </div>
     </div>`;
   document.body.append(root);
   const $ = (c) => root.querySelector(c);
   q = {
     canvas: $('.cam-canvas'), stage: $('.cam-stage'), hud: $('.cam-hud'), pvHud: $('.cam-pv-hud'), melhor: $('.cam-melhor'), close: $('.cam-close'), msg: $('.cam-msg'), setup: $('.cam-setup'),
-    bird: $('.cam-bird'), owner: $('.cam-owner'), logo: $('.cam-logo'), logoDel: $('.cam-logo-del'), file: $('.cam-file'),
+    bird: $('.cam-bird'), owner: $('.cam-owner'), nomePrevia: $('.cam-nome-previa'), pronto: $('.cam-pronto'),
+    limite: $('.cam-limite'), limiteInfo: $('.cam-limite-info'), parar: $('.cam-parar'), janela: $('.cam-janela'), logo: $('.cam-logo'), logoDel: $('.cam-logo-del'), file: $('.cam-file'),
     qual: $('.cam-qual'), rec: $('.cam-rec'), count: $('.cam-count'), plus: $('.cam-plus'), minus: $('.cam-minus'),
     previa: $('.cam-previa'), pv: $('.cam-pv'), pvVideo: $('.cam-pv-video'), pvCover: $('.cam-pv-cover'), pvInfo: $('.cam-pv-info'),
     discard: $('.cam-discard'), approve: $('.cam-approve'), pvRow: $('.cam-pv-row'), replay: $('.cam-pv-replay'),
     tl: $('.cam-tl'), tlPlay: $('.cam-tl-play'), tlBar: $('.cam-tl-bar'), tlTempo: $('.cam-tl-tempo'), tlSom: $('.cam-tl-som'),
     corte: $('.cam-corte'), marcaIni: $('.cam-ini'), marcaFim: $('.cam-fim'), corteInfo: $('.cam-corte-info'), todo: $('.cam-todo'),
     exportBox: $('.cam-export'), exportTxt: $('.cam-export-txt'), exportCancel: $('.cam-export-cancel'),
+    videos: $('.cam-videos'), depois: $('.cam-depois'), lembrete: $('.cam-lembrete'), hora: $('.cam-hora'),
+    agenda: $('.cam-agenda'), nova: $('.cam-nova'), lista: $('.cam-lista'), listaSub: $('.cam-lista-sub'),
+    listaItens: $('.cam-lista-itens'), listaVoltar: $('.cam-lista-voltar'),
     pix: $('.cam-pix'), pixQr: $('.cam-pix-qr'), pixCodigo: $('.cam-pix-codigo'), pixCopiar: $('.cam-pix-copiar'),
     pixSt: $('.cam-pix-st'), pixCancelar: $('.cam-pix-cancelar'),
-    tools: $('.cam-tools'), tabs: $('.cam-tabs'), torch: $('.cam-torch'), painel: $('.cam-painel'),
+    pixPlanos: $('.cam-pix-planos'), pixPagar: $('.cam-pix-pagar'), pixFeito: $('.cam-pix-feito'), pixValor: $('.cam-pix-valor'),
+    planoPacote: $('.cam-plano-pacote'), planosExtra: $('.cam-planos-extra'), planoVideo: $('.cam-plano-video'), precoPacote: $('.cam-preco-pacote'), precoVideo: $('.cam-preco-video'),
+    cupom: $('.cam-cupom'), cupomOk: $('.cam-cupom-ok'), temCod: $('.cam-pix-temcod'), pixOutro: $('.cam-pix-outro'),
+    ajustesBtn: $('.cam-ajustes-btn'), ajustes: $('.cam-ajustes'), editar: $('.cam-editar'),
+    pixAte: $('.cam-pix-ate'), pixCod: $('.cam-pix-cod'), pixContinuar: $('.cam-pix-continuar'), pixZap: $('.cam-pix-zap'),
+    tools: $('.cam-tools'), tabs: $('.cam-tabs'), torch: $('.cam-torch'), focoSolta: $('.cam-foco-solta'), painel: $('.cam-painel'),
     chips: $('.cam-chips'), valor: $('.cam-valor'), slider: $('.cam-slider'),
   };
   canvas = q.canvas;
@@ -233,12 +366,14 @@ function montar() {
   q.bird.addEventListener('input', () => api.setBird(q.bird.value));
   q.owner.addEventListener('input', () => api.setOwner(q.owner.value));
   for (const i of [q.bird, q.owner]) i.addEventListener('keydown', (e) => { if (e.key === 'Enter') i.blur(); });
+  ligarDigitacao();
   q.logo.addEventListener('click', () => q.file.click());
   q.file.addEventListener('change', escolherLogo);
   q.logoDel.addEventListener('click', () => {
     logoImg = null;
     try { localStorage.removeItem(LOGO_KEY); } catch { /* sem armazenamento */ }
     q.logoDel.hidden = true;
+    atualizarQual();
   });
   q.qual.addEventListener('click', (e) => {
     const b = e.target.closest('button[data-q]');
@@ -250,14 +385,52 @@ function montar() {
     trocarVideo(track?.getSettings?.().deviceId || null); // reabre a câmera na nova resolução
     api.track(`camera-qualidade-${qual}`);
   });
+  q.limite.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-l]');
+    if (!b || phase !== 'idle') return;
+    limiteMin = Number(b.dataset.l);
+    salvarPref(LIMITE_KEY, String(limiteMin));
+    atualizarQual();
+    api.track(`camera-limite-${limiteMin}`);
+  });
+  q.ajustesBtn.addEventListener('click', () => {
+    q.ajustes.hidden = !q.ajustes.hidden;
+    q.ajustesBtn.setAttribute('aria-expanded', String(!q.ajustes.hidden));
+  });
+  q.editar.addEventListener('click', () => {
+    const abrir = !editando;
+    fecharEditor();
+    editando = abrir;
+    q.corte.hidden = !abrir;
+    if (abrir) {
+      q.editar.textContent = 'Pronto, fechar';
+      q.editar.setAttribute('aria-expanded', 'true');
+      api.track('camera-editar-trecho');
+    }
+  });
   q.rec.addEventListener('click', comecarContagem);
-  // pointerdown conta na hora, como no botão principal do app
-  q.plus.addEventListener('pointerdown', (e) => { if (e.button === 0) { e.preventDefault(); if (phase === 'gravando') api.plus(); } });
-  q.minus.addEventListener('pointerdown', (e) => { if (e.button === 0) { e.preventDefault(); if (phase === 'gravando') api.minus(); } });
+  q.parar.addEventListener('click', pararGravacao);
+  // pointerdown conta na hora, como no botão principal do app. Os cantos ficam na própria
+  // gravação (o app só dá o som/vibração), assim não dependem do tempo da roda.
+  q.plus.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    if (phase !== 'gravando') return;
+    evLive.push((performance.now() - recIni) / 1000);
+    api.toque(false);
+  });
+  q.minus.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    if (phase !== 'gravando' || !evLive.length) return;
+    evLive.pop();
+    api.toque(true);
+  });
   for (const b of [q.plus, q.minus]) b.addEventListener('contextmenu', (e) => e.preventDefault());
   q.tabs.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b || !ajuste) return;
+    if (b === q.focoSolta) { soltarFoco(); return; }
     if (b === q.torch) { ajuste.torch = !ajuste.torch; ajuste.mexeu.add('torch'); aplicar(); atualizarAjustes(); return; }
     aba = aba === b.dataset.aba ? '' : b.dataset.aba;
     atualizarAjustes();
@@ -288,6 +461,20 @@ function montar() {
   });
   ligarGestos();
   ligarTimeline();
+  q.videos.addEventListener('click', abrirLista);
+  q.listaVoltar.addEventListener('click', () => mostrar('idle'));
+  q.depois.addEventListener('click', guardarParaDepois);
+  q.agenda.addEventListener('click', porNaAgenda);
+  q.nova.addEventListener('click', async () => {
+    limparPrevia();
+    api.renew();
+    salvoId = null;
+    ident = null;
+    q.lembrete.hidden = true;
+    mostrar('idle');
+    desenhar();
+    await ligarCamera();
+  });
   q.discard.addEventListener('click', descartarVideo);
   q.approve.addEventListener('click', aprovar);
   document.addEventListener('visibilitychange', esconderPrevia);
@@ -306,10 +493,12 @@ function mostrar(fase) {
   q.setup.hidden = fase !== 'idle';
   q.count.hidden = !(fase === 'contagem' || fase === 'gravando' || fase === 'fim');
   q.previa.hidden = fase !== 'previa';
-  q.tools.hidden = fase === 'previa' || !ajuste;
-  q.stage.hidden = fase === 'previa';
+  q.lista.hidden = fase !== 'lista';
+  q.tools.hidden = fase === 'previa' || fase === 'lista' || !ajuste;
+  q.stage.hidden = fase === 'previa' || fase === 'lista';
+  if (fase === 'idle') contarGuardados();
   q.plus.disabled = q.minus.disabled = fase !== 'gravando';
-  q.rec.textContent = `● Gravar parcial de ${fmt(api.getSession().durationMin * L.MS_MIN)}`;
+  q.parar.hidden = fase !== 'gravando';
 }
 
 function atualizarQual() {
@@ -318,15 +507,73 @@ function atualizarQual() {
     b.disabled = trocando;
   }
   q.qual.querySelector('[data-q="uhd"]').hidden = !pode4k && qual !== 'uhd';
+  for (const b of q.limite.querySelectorAll('button[data-l]')) b.setAttribute('aria-checked', String(Number(b.dataset.l) === limiteMin));
+  // tamanho máximo do vídeo (fica na memória do celular enquanto grava)
+  const mb = Math.round(((taxa(fps) + 128_000) * limiteMin * 60) / 8 / 1e6 / 10) * 10;
+  q.limiteInfo.textContent = `Pare quando quiser. ${limiteMin} min dá no máximo uns ${mb} MB`
+    + (mb > 700 ? ' — em celular simples, prefira HD ou menos tempo.' : '.');
+  q.ajustesBtn.textContent = `⚙ Ajustes: ${QUALIDADES[qual].nome}, até ${limiteMin} min${logoImg ? ', com logo' : ''}`;
+}
+
+// ---------- digitar nome da ave / proprietário ----------
+// No celular o teclado cobre a parte de baixo, onde fica o placar: enquanto digita, o painel
+// sobe para o topo, mostra como o nome vai sair no vídeo e tem um "Pronto" que fecha o teclado.
+let vvLigado = false;
+let tecladoAberto = false;
+function ligarDigitacao() {
+  const campos = [q.bird, q.owner];
+  const previa = () => {
+    const ave = q.bird.value.trim();
+    const dono = q.owner.value.trim();
+    q.nomePrevia.replaceChildren('Vai aparecer no vídeo: ');
+    const b = document.createElement('b');
+    b.textContent = ave || '(sem nome da ave)';
+    q.nomePrevia.append(b);
+    if (dono) {
+      const d = document.createElement('b');
+      d.textContent = dono;
+      q.nomePrevia.append(' · Proprietário: ', d);
+    }
+  };
+  const digitando = (sim) => {
+    root.classList.toggle('digitando', sim);
+    if (sim) previa(); else tecladoAberto = false;
+  };
+  for (const i of campos) {
+    i.addEventListener('focus', () => digitando(true));
+    i.addEventListener('input', previa);
+    // trocar de um campo para o outro não fecha o modo
+    i.addEventListener('blur', () => setTimeout(() => { if (root && !campos.includes(document.activeElement)) digitando(false); }, 0));
+  }
+  q.pronto.addEventListener('pointerdown', (e) => e.preventDefault()); // não deixa o toque mexer no foco antes
+  q.pronto.addEventListener('click', () => { if (campos.includes(document.activeElement)) document.activeElement.blur(); else digitando(false); });
+  // fechou o teclado pelo "voltar" do celular: sai do modo de digitar também
+  if (!vvLigado && window.visualViewport) {
+    vvLigado = true;
+    visualViewport.addEventListener('resize', () => {
+      if (!root?.classList.contains('digitando')) return;
+      const r = visualViewport.height / innerHeight;
+      if (r < 0.8) tecladoAberto = true;
+      else if (tecladoAberto && r > 0.92) document.activeElement?.blur?.();
+    });
+  }
 }
 
 // ---------- abrir / fechar ----------
-export async function openCamera(appApi) {
+export async function openCamera(appApi, opcoes = {}) {
   if (root) return;
   api = appApi;
   // teste da cobrança: ?pix=fake (simulado), ?pix=<endereço do servidor>, ?pix=0 (volta ao normal)
   const pixParam = new URLSearchParams(location.search).get('pix');
-  if (pixParam === '0') { try { localStorage.removeItem(PIX_KEY); } catch { /* ok */ } } else if (pixParam === 'fake' || /^https:\/\//.test(pixParam || '')) salvarPref(PIX_KEY, pixParam);
+  const pedidoTeste = CB.pedidoPixTeste(location.hostname, pixParam);
+  if (pedidoTeste === 'limpar') { try { localStorage.removeItem(PIX_KEY); } catch { /* ok */ } } else if (pedidoTeste === 'salvar') salvarPref(PIX_KEY, pixParam);
+  // link do parceiro: ?cupom=NOME já deixa o cupom preenchido
+  const cupomParam = new URLSearchParams(location.search).get('cupom');
+  if (cupomParam && /^[\w-]{2,20}$/.test(cupomParam)) salvarPref(CUPOM_KEY, cupomParam.toUpperCase());
+  conferirPasse();
+  atualizarPrecos();
+  const lim = Number(lerPref(LIMITE_KEY, '10'));
+  limiteMin = LIMITES.includes(lim) ? lim : 10;
   montar();
   q.bird.value = api.getSession().bird;
   q.owner.value = api.getOwner();
@@ -337,7 +584,14 @@ export async function openCamera(appApi) {
   atualizarQual();
   mostrar('idle');
   desenhar();
+  // ?debug (qualquer valor): painel com o que a câmera informa, atualizado a cada segundo
+  modoDebug = /[?&]debug/i.test(location.search);
+  if (modoDebug) { depurar('abrindo'); const id = setInterval(() => { if (!root) clearInterval(id); else depurar('tique'); }, 1000); }
+  // voltou do app do banco com o navegador fechado no meio: reabre o vídeo e confere o Pix
+  const pend = lerPendente();
+  if (pend && await retomarPendente(pend)) return;
   await ligarCamera();
+  if (opcoes.lista) abrirLista();
 }
 
 // Restrições do vídeo: a lente escolhida (ou a traseira padrão) na resolução da qualidade escolhida.
@@ -541,6 +795,7 @@ async function escolherLogo() {
   logoImg = await loadImg(data);
   try { localStorage.setItem(LOGO_KEY, data); } catch { /* sem espaço: vale só agora */ }
   q.logoDel.hidden = false;
+  atualizarQual();
   mensagem('');
   api.track('camera-logo');
 }
@@ -582,13 +837,36 @@ function layout() {
 
 // O vídeo é gravado LIMPO (só a câmera). O placar vai numa camada por cima, só na tela;
 // no vídeo final ele é desenhado na exportação, contando a partir do trecho escolhido.
+// Economia de bateria (o celular esquentava): a câmera manda ~30 quadros por segundo, mas a
+// tela pede desenho 60 a 120 vezes. Só redesenha a câmera quando chega um quadro novo, e o
+// placar só quando muda (relógio, toque, nome) ou uma vez por segundo.
+let quadroNovo = true;
+let videoVigiado = null;
+let ultimoQuadro = 0;
+let chaveHud = '';
+function vigiarQuadros() {
+  if (!video?.requestVideoFrameCallback || videoVigiado === video) return;
+  const v = video;
+  videoVigiado = v;
+  const cb = () => { if (v !== video) return; quadroNovo = true; v.requestVideoFrameCallback(cb); };
+  v.requestVideoFrameCallback(cb);
+}
+function precisaQuadro(agora) {
+  if (video?.requestVideoFrameCallback) { vigiarQuadros(); return quadroNovo; }
+  return agora - ultimoQuadro >= 1000 / fps - 3; // sem o aviso de quadro novo: no ritmo da câmera
+}
+
 function desenhar() {
   raf = requestAnimationFrame(desenhar);
   const now = Date.now();
-  const s = api.getSession();
+  const agoraP = performance.now();
   // antes de gravar, o formato acompanha o celular (em pé ou deitado)
-  if (phase === 'idle' && (innerWidth > innerHeight) !== horiz) medidas(innerWidth > innerHeight);
+  let girou = false;
+  if (phase === 'idle' && (innerWidth > innerHeight) !== horiz) { medidas(innerWidth > innerHeight); girou = true; }
 
+  if (girou || congelado || precisaQuadro(agoraP)) {
+  quadroNovo = false;
+  ultimoQuadro = agoraP;
   ctx.setTransform(ESC, 0, 0, ESC, 0, 0);
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, W, H);
@@ -602,11 +880,17 @@ function desenhar() {
     ctx.drawImage(video, geo.x, geo.y, w, h);
     if (!trocando) congelado = null;
   } else if (congelado) ctx.drawImage(congelado, geo.x, geo.y, geo.w, geo.h);
+  }
 
-  // camada da tela (não gravada)
+  // camada da tela (não gravada): só redesenha quando algo do placar muda
+  const e = estadoAoVivo();
+  const chave = [phase, W, H, e.chip, e.cantos, e.tempo, fmtAvg(e.media), api.getSession().bird, api.getOwner(), api.getSpecies(),
+    logoImg ? 1 : 0, Math.floor(now / 1000)].join('|');
+  if (chave === chaveHud && phase !== 'contagem') return verLimite();
+  chaveHud = chave;
   hctx.setTransform(1, 0, 0, 1, 0, 0);
   hctx.clearRect(0, 0, W, H);
-  desenharOverlay(hctx, estadoAoVivo(s, now));
+  desenharOverlay(hctx, e);
 
   // 3, 2, 1
   if (phase === 'contagem') {
@@ -624,24 +908,37 @@ function desenhar() {
     }
   }
 
-  if (phase === 'gravando' && s.finished) {
-    mostrar('fim');
-    fimTimer = setTimeout(() => { if (recorder?.state === 'recording') recorder.stop(); }, FIM_MS);
-  }
+  verLimite();
+}
+// chegou no limite: para sozinho
+function verLimite() {
+  if (phase === 'gravando' && (performance.now() - recIni) / 1000 >= limiteMin * 60) pararGravacao();
 }
 
-// Placar ao vivo, a partir da sessão do app.
-function estadoAoVivo(s, now) {
-  const dur = s.durationMin * L.MS_MIN;
-  const st = L.stats(s, now);
-  let chip = `PARCIAL ${fmt(dur)}`;
+function pararGravacao() {
+  if (phase !== 'gravando') return;
+  mostrar('fim');
+  if (recorder?.state === 'recording') recorder.stop();
+  api.track('camera-parou');
+}
+
+// Placar ao vivo da gravação livre: o tempo sobe; falta 1 min, avisa quanto falta para o limite.
+function estadoAoVivo() {
+  const gravando = phase === 'gravando' || phase === 'fim';
+  const t = gravando ? (performance.now() - recIni) / 1000 : 0;
+  const n = gravando ? evLive.length : 0;
+  const falta = limiteMin * 60 - t;
+  let chip = `GRAVAÇÃO LIVRE · ATÉ ${limiteMin} MIN`;
   let cor = C.brand;
-  if (phase === 'gravando') { chip = `● GRAVANDO · PARCIAL ${fmt(dur)}`; cor = C.rec; }
-  if (phase === 'fim' || s.finished) { chip = 'RESULTADO FINAL'; cor = C.accent; }
+  if (gravando) {
+    chip = falta <= 60 ? `● GRAVANDO · PARA EM ${fmtS(falta)}` : `● GRAVANDO · ATÉ ${limiteMin} MIN`;
+    cor = C.rec;
+  }
   return {
-    chip, cor, cantos: st.total, media: st.avg,
-    tempoRotulo: s.finished ? 'PARCIAL' : 'TEMPO',
-    tempo: s.finished ? fmt(dur) : fmt(dur - L.elapsedMs(s, now)),
+    chip, cor, cantos: n,
+    media: n > 0 ? n / (Math.max(t * 1000, L.MIN_DIVISOR_MS) / L.MS_MIN) : null,
+    tempoRotulo: 'TEMPO',
+    tempo: fmtS(t),
   };
 }
 
@@ -712,11 +1009,11 @@ function desenharOverlay(c, e) {
     const maxW = P.id.dir - x;
     c.fillStyle = C.text;
     c.font = `bold ${P.id.nf}px ${TEXT}`;
-    c.fillText(cabe(api.getSession().bird.trim() || 'Nome da ave', maxW), x, iy + P.id.ny);
+    const id = ident || { ave: api.getSession().bird.trim(), dono: api.getOwner().trim(), especie: api.getSpecies() };
+    c.fillText(cabe(id.ave || 'Nome da ave', maxW), x, iy + P.id.ny);
     c.font = `600 ${P.id.lf}px ${TEXT}`;
     c.fillStyle = C.muted;
-    const owner = api.getOwner().trim();
-    const linha2 = [api.getSpecies(), owner && `Proprietário: ${owner}`].filter(Boolean).join(' · ');
+    const linha2 = [id.especie, id.dono && `Proprietário: ${id.dono}`].filter(Boolean).join(' · ');
     if (linha2) c.fillText(cabe(linha2, maxW), x, iy + P.id.ly);
 
     // placar
@@ -782,7 +1079,11 @@ function prepararAjustes() {
   ajuste = {
     zoom,
     // foco por toque na imagem: o foco automático passa a mirar o ponto tocado
+    // tocar na imagem trava o foco ali (single-shot foca uma vez e segura; senão, foca e passa para manual)
+    focoModos: modos,
     focoModo: modos.includes('continuous') ? 'continuous' : modos.includes('single-shot') ? 'single-shot' : null,
+    focoDist: null,
+    travado: false,
     luz: faixa(ec) ? { min: ec.min, max: ec.max, step: ec.step || 0.1, valor: st.exposureCompensation ?? 0 } : null,
     torch: caps.torch ? false : null,
     ponto: null,
@@ -793,6 +1094,32 @@ function prepararAjustes() {
   atualizarAjustes();
   atualizarQual();
   q.tools.hidden = phase === 'previa';
+  ligar60();
+}
+
+async function ligar60() {
+  const t = track;
+  fps = 30;
+  basicas = {};
+  if (!t) return;
+  let caps = {};
+  let st = {};
+  try { caps = t.getCapabilities?.() || {}; st = t.getSettings?.() || {}; } catch { /* sem informação */ }
+  if (!st.width || !st.height) return;
+  basicas = { width: { ideal: st.width }, height: { ideal: st.height }, frameRate: { ideal: 30 } };
+  // o maior fps que a câmera aceita nessa resolução (até 60; alguns celulares informam menos do que fazem)
+  const opcoes = [...new Set([60, Math.min(60, Math.floor(caps.frameRate?.max || 0))])].filter((f) => f > 30);
+  for (const f of opcoes) {
+    const tenta = { width: { exact: st.width }, height: { exact: st.height }, frameRate: { exact: f } };
+    try {
+      await t.applyConstraints(tenta);
+      if (t !== track) return;
+      const real = t.getSettings().frameRate || 0;
+      if (real > 31) { fps = Math.round(real); basicas = tenta; break; }
+    } catch { /* não aceita esse fps nessa resolução */ }
+  }
+  if (t === track) { api.track(`camera-fps-${fps}`); atualizarQual(); }
+  depurar('câmera aberta');
 }
 
 // Manda só o que o usuário mexeu, tudo junto: assim um ajuste não desfaz o outro.
@@ -800,10 +1127,13 @@ function estado(comPonto = true) {
   const c = {};
   const m = ajuste.mexeu;
   if (m.has('zoom') && ajuste.zoom.hw) c.zoom = ajuste.zoom.valor;
-  if (m.has('foco') && ajuste.focoModo) c.focusMode = ajuste.focoModo;
+  if (m.has('foco') && ajuste.focoModo) {
+    c.focusMode = ajuste.focoModo;
+    if (ajuste.focoModo === 'manual' && ajuste.focoDist != null) c.focusDistance = ajuste.focoDist;
+  }
   if (m.has('luz') && ajuste.luz) c.exposureCompensation = ajuste.luz.valor;
   if (m.has('torch') && ajuste.torch !== null) c.torch = ajuste.torch;
-  if (comPonto && ajuste.ponto) c.pointsOfInterest = [ajuste.ponto];
+  if (comPonto && ajuste.ponto && ajuste.focoModo !== 'manual') c.pointsOfInterest = [ajuste.ponto];
   return c;
 }
 
@@ -820,7 +1150,10 @@ async function aplicar() {
     // Se o aparelho não aceitar focar num ponto, o primeiro conjunto é ignorado inteiro
     // e vale o segundo (o mesmo, sem o ponto): o foco automático refaz o foco.
     const conjuntos = ajuste.ponto ? [estado(), estado(false)] : [estado()];
-    try { await t.applyConstraints({ advanced: conjuntos }); } catch { /* o aparelho recusou esse valor */ }
+    try {
+      await t.applyConstraints({ ...basicas, advanced: conjuntos });
+      erroAjuste = '';
+    } catch (err) { erroAjuste = `${err?.name || ''} ${err?.message || err}`; /* o aparelho recusou esse valor */ }
   }
   aplicando = false;
 }
@@ -856,6 +1189,7 @@ function atualizarAjustes() {
   tab('zoom').textContent = fmtX(zoomEf);
   tab('luz').hidden = !ajuste.luz;
   q.torch.hidden = ajuste.torch === null;
+  q.focoSolta.hidden = !ajuste.travado;
   q.torch.setAttribute('aria-pressed', String(!!ajuste.torch));
   for (const b of q.tabs.querySelectorAll('[data-aba]')) b.setAttribute('aria-expanded', String(b.dataset.aba === aba));
   q.painel.hidden = !aba;
@@ -921,16 +1255,212 @@ function focarEm(cx, cy) {
   const lx = (cx - r.left - (r.width - W * s) / 2) / s;
   const ly = (cy - r.top - (r.height - H * s) / 2) / s;
   ajuste.ponto = { x: Math.min(1, Math.max(0, (lx - geo.x) / geo.w)), y: Math.min(1, Math.max(0, (ly - geo.y) / geo.h)) };
-  ajuste.mexeu.add('foco');
-  aplicar();
-  atualizarAjustes();
+  const modos = ajuste.focoModos;
+  const vez = ++focoVez;
   const rb = root.getBoundingClientRect();
+  root.querySelectorAll('.cam-foco-anel').forEach((a) => a.remove());
   const anel = document.createElement('div');
   anel.className = 'cam-foco-anel';
   anel.style.left = `${cx - rb.left}px`;
   anel.style.top = `${cy - rb.top}px`;
   root.append(anel);
+  depurar('toque');
+  let faixaD = null;
+  try { faixaD = track?.getCapabilities?.().focusDistance; } catch { /* sem faixa */ }
+  if (modos.includes('manual') && faixa(faixaD) && video) {
+    // o próprio app acha o foco no ponto tocado e trava em manual (o single-shot de muitos
+    // Android não mira no ponto e volta ao automático)
+    anel.classList.add('focando');
+    ajuste.travado = true;
+    atualizarAjustes();
+    autofocoApp(vez, ajuste.ponto, faixaD).finally(() => anel.remove());
+    api.track('camera-foco-app');
+    return;
+  }
+  // sem foco manual: pede ao aparelho para focar no ponto (do jeito que ele souber)
   setTimeout(() => anel.remove(), 900);
+  if (modos.length) {
+    ajuste.travado = true;
+    ajuste.focoModo = modos.includes('single-shot') ? 'single-shot' : ajuste.focoModo;
+    ajuste.focoDist = null;
+  }
+  ajuste.mexeu.add('foco');
+  aplicar();
+  atualizarAjustes();
+  api.track('camera-foco-travado');
+}
+
+// Nitidez de um pedaço do quadro (energia do gradiente no canal verde).
+// Leve de propósito: recorta e reduz o pedaço fora da tela principal (createImageBitmap) e mede
+// só 64x64, para a imagem não engasgar durante a busca do foco.
+let afCanvas = null;
+const AF_N = 64;
+async function nitidezNoPonto(p) {
+  const v = video;
+  if (!v?.videoWidth) return 0;
+  const lado = Math.max(48, Math.round(Math.min(v.videoWidth, v.videoHeight) * 0.1));
+  const sx = Math.min(v.videoWidth - lado, Math.max(0, Math.round(p.x * v.videoWidth - lado / 2)));
+  const sy = Math.min(v.videoHeight - lado, Math.max(0, Math.round(p.y * v.videoHeight - lado / 2)));
+  const N = AF_N;
+  afCanvas ||= Object.assign(document.createElement('canvas'), { width: N, height: N });
+  const c = afCanvas.getContext('2d', { willReadFrequently: true });
+  let feito = false;
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bmp = await createImageBitmap(v, sx, sy, lado, lado, { resizeWidth: N, resizeHeight: N, resizeQuality: 'low' });
+      c.drawImage(bmp, 0, 0);
+      bmp.close?.();
+      feito = true;
+    } catch { /* cai no desenho direto */ }
+  }
+  if (!feito) c.drawImage(v, sx, sy, lado, lado, 0, 0, N, N);
+  const px = c.getImageData(0, 0, N, N).data;
+  let s = 0;
+  for (let y = 1; y < N - 1; y++) {
+    for (let x = 1; x < N - 1; x++) {
+      const i = (y * N + x) * 4 + 1; // verde: quase todo o detalhe da imagem
+      const gx = px[i + 4] - px[i - 4];
+      const gy = px[i + N * 4] - px[i - N * 4];
+      s += gx * gx + gy * gy;
+    }
+  }
+  return s / ((N - 2) * (N - 2));
+}
+
+// espera a lente chegar na distância: pelo menos n quadros novos e minMs
+function esperarQuadros(n, minMs = 0) {
+  const v = video;
+  const t0 = performance.now();
+  if (!v?.requestVideoFrameCallback) return new Promise((r) => setTimeout(r, Math.max(n * 40, minMs)));
+  return new Promise((r) => {
+    const t = setTimeout(r, Math.max(n * 80, minMs + 200)); // segurança se a câmera parar
+    let falta = n;
+    const cb = () => {
+      if (--falta <= 0 && performance.now() - t0 >= minMs) { clearTimeout(t); r(); } else v.requestVideoFrameCallback(cb);
+    };
+    v.requestVideoFrameCallback(cb);
+  });
+}
+
+// Varre as distâncias de foco (perto -> longe) em poucos passos, para assim que a nitidez
+// despenca depois do pico, refina com 2 medidas em volta da melhor e trava o foco manual.
+async function autofocoApp(vez, ponto, fx) {
+  const t = track;
+  const vale = () => vez === focoVez && t === track && ajuste?.travado;
+  const t0 = performance.now();
+  let passos = 0;
+  const medir = async (d) => {
+    passos++;
+    try { await t.applyConstraints({ ...basicas, advanced: [{ focusMode: 'manual', focusDistance: d }] }); } catch { return -1; }
+    // a lente do celular leva um tempo para chegar e os primeiros quadros ainda vêm da posição
+    // antiga; o primeiro salto (vindo do automático) é o maior
+    if (passos === 1) await esperarQuadros(10, 400);
+    else await esperarQuadros(5, 170);
+    return nitidezNoPonto(ponto);
+  };
+  // passos iguais em 1/distância: mais pontos perto, onde o foco muda mais rápido
+  const ida = (i, n) => 1 / (1 / fx.max + ((1 / fx.min - 1 / fx.max) * i) / (n - 1));
+  const N = 8;
+  const grossa = [];
+  let k = 0;
+  let caindo = 0;
+  for (let i = 0; i < N; i++) {
+    if (!vale()) return;
+    const d = Math.min(fx.max, Math.max(fx.min, ida(N - 1 - i, N))); // de perto para longe
+    const n = await medir(d);
+    grossa.push({ d, n });
+    if (n > grossa[k].n) { k = grossa.length - 1; caindo = 0; } else if (n < grossa[k].n * 0.6) caindo++;
+    // já passou de um pico de verdade (bem acima do fundo desfocado): não precisa ir até o fim
+    const fundo = Math.min(...grossa.map((p) => p.n));
+    if (caindo >= 2 && grossa[k].n > fundo * 3) break;
+  }
+  const pts = [...grossa];
+  // refina em 2 rodadas (em 1/distância): meio passo e depois um quarto de passo para cada
+  // lado da melhor até agora
+  const xMin = 1 / fx.max;
+  const xMax = 1 / fx.min;
+  let h = (xMax - xMin) / (N - 1);
+  let melhorP = grossa[k];
+  for (let rodada = 0; rodada < 2; rodada++) {
+    h /= 2;
+    const base = 1 / melhorP.d;
+    for (const x of [base - h, base + h]) {
+      if (x < xMin - 1e-9 || x > xMax + 1e-9 || !vale()) continue;
+      const p = { d: 1 / x, n: await medir(1 / x) };
+      pts.push(p);
+      if (p.n > melhorP.n) melhorP = p;
+    }
+  }
+  if (!vale()) return;
+  // sem pico claro (pouco contraste, pouca luz, ponto liso): travar seria um chute; devolve o
+  // foco ao automático do aparelho, mirando no ponto tocado
+  const fundo = Math.min(...pts.map((p) => p.n).filter((n) => n >= 0));
+  if (!(melhorP.n > fundo * 2.5 && melhorP.n - fundo > 8)) {
+    const pt = ajuste.ponto;
+    soltarFoco();
+    ajuste.ponto = pt;
+    aplicar();
+    depurar(`sem pico claro em ${Math.round(performance.now() - t0)} ms, voltou ao automático (perto→longe: ${grossa.map((p) => Math.round(p.n)).join(' ')})`);
+    api.track('camera-foco-sem-pico');
+    return;
+  }
+  pts.sort((p, r) => 1 / p.d - 1 / r.d);
+  const j = pts.indexOf(melhorP);
+  // o pico costuma ficar entre duas medidas: parábola pela melhor e as vizinhas (em 1/distância)
+  const esq = pts[j - 1];
+  const dir = pts[j + 1];
+  if (esq && dir) {
+    const [x0, y0, x1, y1, x2, y2] = [1 / esq.d, esq.n, 1 / melhorP.d, melhorP.n, 1 / dir.d, dir.n];
+    const den = (x1 - x0) * (y1 - y2) - (x1 - x2) * (y1 - y0);
+    if (den !== 0) {
+      const xv = x1 - 0.5 * (((x1 - x0) ** 2) * (y1 - y2) - ((x1 - x2) ** 2) * (y1 - y0)) / den;
+      if (xv > x0 && xv < x2) melhorP = { d: Math.min(fx.max, Math.max(fx.min, 1 / xv)), n: melhorP.n };
+    }
+  }
+  ajuste.focoModo = 'manual';
+  ajuste.focoDist = melhorP.d;
+  ajuste.mexeu.add('foco');
+  await aplicar();
+  depurar(`travado em manual ${melhorP.d.toFixed(2)} em ${Math.round(performance.now() - t0)} ms, ${passos} passos (perto→longe: ${grossa.map((p) => Math.round(p.n)).join(' ')})`);
+}
+
+let focoVez = 0;
+let erroAjuste = '';
+let modoDebug = false;
+let ultimoDebug = 'abrindo';
+// ?debug=1: mostra o que a câmera informa sobre o foco (para descobrir por que não trava)
+function depurar(quando) {
+  if (!modoDebug || !root) return;
+  let caps = {};
+  let st = {};
+  try { caps = track?.getCapabilities?.() || {}; st = track?.getSettings?.() || {}; } catch { /* nada */ }
+  if (quando !== 'tique') ultimoDebug = quando;
+  let el = root.querySelector('.cam-debug');
+  if (!el) { el = document.createElement('pre'); el.className = 'cam-debug'; root.append(el); }
+  const fd = caps.focusDistance;
+  el.textContent = [
+    `[${ultimoDebug}] ${new Date().toLocaleTimeString('pt-BR')} · ${navigator.userAgent.match(/(Chrome|Firefox|Version)\/[\d.]+/)?.[0] || '?'}`,
+    `câmera: ${track ? `${track.getSettings?.().width}x${track.getSettings?.().height} ${fps} fps` : '(desligada)'}`,
+    `modos: ${(caps.focusMode || []).join(', ') || '(nenhum)'}`,
+    `distância: ${fd ? `${fd.min} a ${fd.max}` : '(não informa)'}`,
+    `agora: modo=${st.focusMode ?? '?'} dist=${st.focusDistance ?? '?'}`,
+    `pedido: ${ajuste?.focoModo} ${ajuste?.focoDist ?? ''}`,
+    `ponto: ${caps.pointsOfInterest !== undefined || 'pointsOfInterest' in st ? 'sim' : '?'}`,
+    `erro: ${erroAjuste || '-'}`,
+  ].join('\n');
+}
+// volta ao foco automático (botão "🔒 Foco ✕")
+function soltarFoco() {
+  if (!ajuste) return;
+  focoVez++;
+  const modos = ajuste.focoModos;
+  ajuste.travado = false;
+  ajuste.ponto = null;
+  ajuste.focoDist = null;
+  ajuste.focoModo = modos.includes('continuous') ? 'continuous' : modos.includes('single-shot') ? 'single-shot' : null;
+  ajuste.mexeu.add('foco');
+  aplicar();
+  atualizarAjustes();
 }
 
 // ---------- gravação ----------
@@ -950,11 +1480,12 @@ function comecarContagem() {
 }
 
 function iniciarGravacao() {
-  const out = canvas.captureStream(30);
+  fpsRec = fps;
+  const out = canvas.captureStream(fps);
   for (const t of stream.getAudioTracks()) out.addTrack(t);
   const tipo = tipoVideo();
   try {
-    recorder = new MediaRecorder(out, { ...(tipo && { mimeType: tipo }), videoBitsPerSecond: QUALIDADES[qual].bitrate, audioBitsPerSecond: 128_000 });
+    recorder = new MediaRecorder(out, { ...(tipo && { mimeType: tipo }), videoBitsPerSecond: taxa(fps), audioBitsPerSecond: 128_000 });
   } catch {
     recorder = new MediaRecorder(out);
   }
@@ -964,8 +1495,8 @@ function iniciarGravacao() {
   recorder.onstop = gravacaoParou;
   recorder.start(1000);
   recIni = performance.now();
-  api.start();
-  offsetEv = (performance.now() - recIni) / 1000;
+  evLive = [];
+  offsetEv = 0;
   mostrar('gravando');
 }
 
@@ -979,9 +1510,9 @@ function gravacaoParou() {
   arquivo = new File([blob], `${nomeBase()}.${extensao(tipo)}`, { type: tipo.split(';')[0] });
   arquivoPronto = null;
   const durRec = (performance.now() - recIni) / 1000;
-  const sess = api.getSession();
-  sessDur = sess.durationMin * 60;
-  eventos = sess.events.map((ms) => ms / 1000 + offsetEv);
+  gravId = VS.novoId();
+  sessDur = durRec; // gravação livre: vale o vídeo todo
+  eventos = evLive.map((t) => t + offsetEv);
   pararCamera();
   cancelAnimationFrame(raf);
   // a faixa vermelha cobre exatamente o placar, no formato em que o vídeo foi gravado
@@ -994,13 +1525,22 @@ function gravacaoParou() {
   q.pvVideo.muted = false;
   const mb = Math.max(1, Math.round(blob.size / 1e6));
   pago = null; // cada gravação nova é uma cobrança nova
+  salvoId = null;
+  autoId = null;
+  ident = null;
+  q.lembrete.hidden = true;
+  q.depois.disabled = false;
+  q.pvInfo.classList.remove('ok');
   q.pvInfo.textContent = cobrando()
-    ? `Gostou? Escolha o trecho e pague R$ 1 no Pix para liberar o vídeo limpo (vale para todos os trechos desta gravação).`
-    : `Fase de teste: aprovar libera o vídeo limpo sem cobrança (${mb} MB).`;
-  q.discard.textContent = 'Descartar';
+    ? textoCobranca()
+    : `Fase de teste: sai sem cobrança (${mb} MB).`;
+  q.pvInfo.hidden = !q.pvInfo.textContent;
+  fecharEditor();
+  q.discard.textContent = APAGAR;
   pvDur = durRec;
-  corte = { ini: 0, fim: fimPadrao() };
-  melhor = melhorMinuto();
+  janela = 60; // o app já escolhe o melhor minuto; o dono pode trocar o tamanho ou ajustar
+  melhor = melhorTrecho();
+  corte = trechoPadrao();
   mostrarExportando(false);
   mostrar('previa');
   atualizarTimeline();
@@ -1009,10 +1549,10 @@ function gravacaoParou() {
   duracaoReal(durRec).then((d) => {
     if (!previaUrl) return;
     pvDur = d;
-    corte = { ini: 0, fim: fimPadrao() };
-    melhor = melhorMinuto();
+    melhor = melhorTrecho();
+    corte = trechoPadrao();
     atualizarTimeline();
-    q.pvVideo.currentTime = 0;
+    q.pvVideo.currentTime = corte.ini;
     q.pvVideo.play().catch(() => {}); // toca uma vez só
   });
   api.track('camera-previa');
@@ -1052,17 +1592,14 @@ const fimPadrao = () => Math.min(sessDur || pvDur, pvDur);
 const trechoInteiro = () => corte.ini <= 0.25 && corte.fim >= fimPadrao() - 0.25;
 const contar = (a, b) => eventos.filter((e) => e >= a && e < b).length;
 
-// O minuto em que a ave mais cantou (só quando a parcial passa de 1 minuto).
-function melhorMinuto() {
-  const limite = fimPadrao();
-  if (limite < 70) return null;
-  let m = null;
-  for (let a = 0; a + 60 <= limite + 0.001; a += 0.5) {
-    const n = contar(a, a + 60);
-    if (!m || n > m.n) m = { ini: a, fim: a + 60, n };
-  }
-  return m && m.n > 0 ? m : null;
+// O trecho de `janela` segundos em que a ave mais cantou (só se o vídeo for maior que ele).
+function melhorTrecho() {
+  const total = fimPadrao();
+  if (total < janela + 5) return null;
+  return L.melhorJanela(eventos, total, janela);
 }
+// Trecho inicial: o melhor trecho; sem ele (vídeo curto ou sem cantos), o vídeo todo.
+const trechoPadrao = () => (melhor ? { ini: melhor.ini, fim: melhor.fim } : { ini: 0, fim: fimPadrao() });
 
 // Na prévia, o placar já mostra o trecho: o tempo começa cheio no início marcado.
 function loopPrevia() {
@@ -1090,18 +1627,30 @@ function atualizarTimeline() {
   q.tlSom.setAttribute('aria-pressed', String(!v.muted));
   const dur = corte.fim - corte.ini;
   const n = contar(corte.ini, corte.fim);
-  const resumo = `${n} ${n === 1 ? 'canto' : 'cantos'} · ${fmtAvg(dur > 0 ? n / (dur / 60) : null)}/min`;
-  q.corteInfo.textContent = trechoInteiro()
-    ? `Parcial inteira (${fmtS(dur)}): ${resumo}. Para usar só um pedaço, pare no ponto e marque o início e o fim.`
-    : `Trecho ${fmtS(corte.ini)} a ${fmtS(corte.fim)} (${fmtS(dur)}): ${resumo}`;
-  q.todo.hidden = trechoInteiro();
+  const umMinuto = Math.abs(dur - 60) < 0.5;
+  const resumo = `${n} ${n === 1 ? 'canto' : 'cantos'}${umMinuto || dur <= 0 || !n ? '' : ` (${fmtAvg(n / (dur / 60))} por minuto)`}`;
   const mesmo = melhor && Math.abs(corte.ini - melhor.ini) < 0.3 && Math.abs(corte.fim - melhor.fim) < 0.3;
+  const nomeJanela = janela === 60 ? 'o melhor minuto' : `os melhores ${janela / 60} minutos`;
+  q.corteInfo.textContent = mesmo
+    ? `⭐ O app escolheu ${nomeJanela}: ${resumo}`
+    : trechoInteiro()
+      ? `Vídeo inteiro (${fmtS(dur)}): ${resumo}`
+      : `Trecho de ${fmtS(corte.ini)} a ${fmtS(corte.fim)}: ${resumo}`;
+  q.todo.hidden = trechoInteiro();
   q.melhor.hidden = !melhor || mesmo;
-  if (melhor) q.melhor.textContent = `⭐ Melhor minuto: ${fmtS(melhor.ini)} a ${fmtS(melhor.fim)} (${melhor.n} cantos)`;
+  if (melhor) q.melhor.textContent = `⭐ Voltar ao melhor trecho: ${fmtS(melhor.ini)} a ${fmtS(melhor.fim)} (${melhor.n} cantos)`;
+  // tamanhos que cabem no vídeo; o escolhido fica marcado
+  let algum = false;
+  for (const b of q.janela.querySelectorAll('button[data-j]')) {
+    const j = Number(b.dataset.j);
+    b.hidden = fimPadrao() < j + 5;
+    algum ||= !b.hidden;
+    b.setAttribute('aria-checked', String(j === janela && mesmo));
+  }
+  q.janela.hidden = !algum;
+  q.depois.hidden = !(semInternet || !navigator.onLine) || !precisaLiberar() || !!salvoId || !!arquivoPronto || !!exportando || !q.pix.hidden || !q.lembrete.hidden;
   if (arquivoPronto) return;
-  q.approve.textContent = trechoInteiro()
-    ? `${cobrando() && !pago ? 'Pagar R$ 1 e salvar' : 'Aprovar e salvar'} (${fmtS(dur)})`
-    : `${cobrando() && !pago ? 'Pagar R$ 1 e salvar trecho' : 'Aprovar trecho'} (${fmtS(dur)})`;
+  q.approve.textContent = CB.textoLiberar(precisaPagar(), precosSalvos()?.video, precisaLiberar() && passeLimitado() ? lerPasse().restam : null);
 }
 
 let arrastando = false;
@@ -1129,16 +1678,27 @@ function ligarTimeline() {
     atualizarTimeline();
   });
   q.tlBar.addEventListener('change', () => { arrastando = false; });
-  const mudouCorte = () => { arquivoPronto = null; q.discard.textContent = 'Descartar'; atualizarTimeline(); };
+  const mudouCorte = () => { arquivoPronto = null; q.discard.textContent = APAGAR; atualizarTimeline(); };
   q.marcaIni.addEventListener('click', () => { corte.ini = Math.min(v.currentTime, Math.max(0, corte.fim - 1)); mudouCorte(); });
   q.marcaFim.addEventListener('click', () => { corte.fim = Math.max(v.currentTime, Math.min(pvDur, corte.ini + 1)); mudouCorte(); });
   q.todo.addEventListener('click', () => { corte = { ini: 0, fim: fimPadrao() }; mudouCorte(); });
-  q.melhor.addEventListener('click', () => {
+  const irParaMelhor = () => {
     if (!melhor) return;
     corte = { ini: melhor.ini, fim: melhor.fim };
     v.pause();
     v.currentTime = melhor.ini;
     mudouCorte();
+  };
+  q.melhor.addEventListener('click', irParaMelhor);
+  // trocar o tamanho do trecho: o app acha de novo o melhor pedaço com esse tamanho
+  q.janela.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-j]');
+    if (!b) return;
+    janela = Number(b.dataset.j);
+    melhor = melhorTrecho();
+    api.track(`camera-janela-${janela / 60}`);
+    if (melhor) irParaMelhor();
+    else { corte = { ini: 0, fim: Math.min(janela, fimPadrao()) }; v.pause(); v.currentTime = 0; mudouCorte(); }
   });
   q.exportCancel.addEventListener('click', () => { if (exportando) exportando.cancelar(); });
 }
@@ -1170,28 +1730,42 @@ function mostrarPrevia() {
 
 async function descartarVideo() {
   if (exportando) return;
-  if (q.discard.textContent === 'Descartar' && !confirm('Descartar este vídeo?')) return;
+  if (!salvoId && q.discard.textContent === APAGAR && !confirm('Apagar este vídeo?')) return;
   limparPrevia();
-  api.renew();
-  api.track('camera-descartou');
+  if (!salvoId) { api.renew(); api.track('camera-descartou'); }
+  esquecerAuto();
+  salvoId = null;
+  ident = null;
   mostrar('idle');
   desenhar();
   await ligarCamera();
 }
 
+// a escolha de outro trecho começa fechada em cada vídeo
+function fecharEditor() {
+  editando = false;
+  q.editar.hidden = false;
+  q.editar.textContent = '✂ Escolher outro trecho';
+  q.editar.setAttribute('aria-expanded', 'false');
+}
+
 function mostrarExportando(sim, texto = '') {
   q.exportBox.hidden = !sim;
   q.exportTxt.textContent = texto;
-  for (const el of [q.pvRow, q.corte, q.tl]) el.hidden = sim;
+  for (const el of [q.pvRow, q.tl, q.discard]) el.hidden = sim;
+  q.corte.hidden = sim || !editando;
 }
 
 function mostrarPix(sim) {
   q.pix.hidden = !sim;
+  q.depois.hidden = true;
   q.previa.classList.toggle('pagando', sim); // prévia menor para caber o QR Code
-  for (const el of [q.pvRow, q.corte, q.tl, q.pvInfo]) el.hidden = sim;
+  for (const el of [q.pvRow, q.tl, q.pvInfo, q.discard]) el.hidden = sim;
+  q.corte.hidden = sim || !editando;
 }
 
 // Simulação para testar a tela sem servidor (?pix=fake): "paga" sozinho depois de 6 s.
+// Cupom de teste: ARQUEIRO. Código de teste: STRIKE-TESTE2.
 function pixFalso() {
   const c = document.createElement('canvas');
   c.width = c.height = 200;
@@ -1200,22 +1774,64 @@ function pixFalso() {
   g.fillRect(0, 0, 200, 200);
   g.fillStyle = '#000';
   for (let i = 0; i < 400; i++) if (Math.random() > 0.5) g.fillRect((i % 20) * 10, Math.floor(i / 20) * 10, 10, 10);
-  const criado = Date.now();
+  const expira = () => new Date(Date.now() + 30 * DIA_MS).toISOString();
+  let criado = 0;
+  let produto = 'video';
   return {
-    cob: { id: 'teste', copiaECola: '00020126PIX-DE-TESTE-NAO-PAGAR', qrPng: c.toDataURL('image/png').split(',')[1], expiraEm: new Date(criado + 30 * 60_000).toISOString() },
-    status: () => ({ pago: Date.now() - criado > 6000 }),
+    planos: (cupom) => {
+      const ok = String(cupom || '').toUpperCase() === 'ARQUEIRO';
+      return { video: 1, pacoteCheio: 19.9, pacote: ok ? 14.9 : 19.9, cupom: ok ? 'ARQUEIRO' : null };
+    },
+    cob: (p, valor) => {
+      criado = Date.now();
+      produto = p;
+      return { id: `teste-${criado}`, valor, produto: p, copiaECola: '00020126PIX-DE-TESTE-NAO-PAGAR', qrPng: c.toDataURL('image/png').split(',')[1], expiraEm: new Date(criado + 30 * 60_000).toISOString() };
+    },
+    status: () => {
+      const pg = Date.now() - criado > 6000;
+      return pg && produto === 'pacote' ? { pago: true, codigo: 'STRIKE-TESTE2', expira: expira(), aparelhos: 2 } : { pago: pg };
+    },
+    // STRIKE-TESTE2: pacote sem limite. STRIKE-TESTE3: cortesia com 2 vídeos (conta neste navegador).
+    passe: (codigo) => {
+      const c = String(codigo).toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^STRIKE/, '');
+      if (c === 'TESTE2') return { ativo: true, codigo: 'STRIKE-TESTE2', expira: expira(), usos: null, restam: null };
+      if (c === 'TESTE3') return { ativo: true, codigo: 'STRIKE-TESTE3', expira: '2099-12-31T23:59:59.000Z', usos: 2, restam: 2 - usadosFalso().length };
+      return { erro: 'Código não encontrado.' };
+    },
+    usar: (codigo, video) => {
+      if (codigo !== 'STRIKE-TESTE3') return { ok: true, codigo, expira: expira(), usos: null, restam: null };
+      const v = usadosFalso();
+      const base = { codigo, expira: '2099-12-31T23:59:59.000Z', usos: 2 };
+      if (!v.includes(video)) {
+        if (v.length >= 2) return { erro: 'Este código já liberou os 2 vídeos dele.', esgotado: true, ...base, restam: 0 };
+        v.push(video);
+        salvarPref('contador-cantos.fake-usos', JSON.stringify(v));
+      }
+      return { ok: true, ...base, restam: 2 - v.length };
+    },
   };
 }
+const usadosFalso = () => { try { return JSON.parse(lerPref('contador-cantos.fake-usos', '[]')); } catch { return []; } };
 
-// Gera o Pix, mostra QR Code e copia e cola, e espera o pagamento cair.
-// Resolve true quando pago, false se a pessoa cancelar.
-function cobrarPix() {
+// Mostra os planos (só este vídeo / 30 dias ilimitado), gera o Pix escolhido, mostra QR Code
+// e copia e cola, e espera o pagamento cair. Também ativa um código de pacote já comprado.
+// Antes de mandar a pessoa ao banco, guarda o vídeo e o Pix no celular: se o navegador fechar
+// no app do banco, ao voltar o app reabre o vídeo e confere (retomarPendente).
+// `pend`: Pix já gerado para este vídeo (retomada) — pula a escolha e confere na hora.
+// Resolve true quando liberado, false se a pessoa cancelar.
+function cobrarPix(pend = null, aviso = '') {
   return new Promise((resolve) => {
     const base = pixApi();
     const falso = base === 'fake' ? pixFalso() : null;
+    const semNet = 'Sem internet agora. Toque em Voltar e depois em "Liberar depois": o vídeo fica guardado e você paga quando tiver sinal.';
+    const pedir = async (caminho, dados) => (await fetch(`${base}${caminho}`, dados
+      ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(dados) }
+      : undefined)).json();
     let acabou = false;
     let timer = 0;
     let checar = null;
+    let planos = null;
+    let cobAtual = null; // Pix na tela agora
     const aoVoltar = () => { if (document.visibilityState === 'visible' && checar) { clearTimeout(timer); checar(); } };
     const sair = (ok) => {
       if (acabou) return;
@@ -1225,61 +1841,397 @@ function cobrarPix() {
       mostrarPix(false);
       resolve(ok);
     };
-    q.pixCancelar.onclick = () => { api.track('camera-pix-cancelado'); sair(false); };
-    q.pixQr.hidden = true;
-    q.pixCodigo.value = '';
-    q.pixCopiar.disabled = true;
-    q.pixCopiar.textContent = 'Copiar código Pix';
-    q.pixSt.textContent = 'Gerando o Pix…';
-    mostrarPix(true);
-
-    (async () => {
-      let cob = null;
+    const etapa = (e) => {
+      q.pixPlanos.hidden = e !== 'planos';
+      q.pixPagar.hidden = e !== 'pagar';
+      q.pixFeito.hidden = e !== 'feito';
+      q.pixCancelar.hidden = e === 'feito';
+    };
+    // situação do Pix no servidor (null se não deu para saber); no máximo 6 s
+    const consultar = async (id) => {
+      if (falso) return falso.status();
       try {
-        cob = falso ? falso.cob : await (await fetch(`${base}/pix`, { method: 'POST' })).json();
-      } catch { /* sem internet */ }
-      if (acabou) return;
-      if (!cob?.id) {
-        q.pixSt.textContent = 'Não foi possível gerar o Pix agora. Confira a internet e tente de novo.';
-        return;
+        return await Promise.race([
+          pedir(`/pix/${encodeURIComponent(id)}?ap=${encodeURIComponent(aparelho())}`),
+          new Promise((r) => { setTimeout(() => r(null), 6000); }),
+        ]);
+      } catch { return null; }
+    };
+    // pagamento caiu: marca o vídeo como pago e, no pacote, mostra o código
+    const confirmar = (r, id) => {
+      pago = id;
+      limparPendente();
+      const guardado = salvoId || autoId;
+      if (guardado) VS.atualizar(guardado, { pago }).catch(() => {});
+      api.track(r.codigo ? 'camera-pacote-pago' : 'camera-pix-pago');
+      if (r.codigo) {
+        guardarPasse(r.codigo, r.expira);
+        q.pixAte.textContent = dataCurta(r.expira);
+        q.pixCod.textContent = r.codigo;
+        q.pixSt.textContent = '';
+        q.pixZap.textContent = '📲 Mandar o código para o meu WhatsApp';
+        q.pixZap.onclick = () => mandarCodigo(r);
+        etapa('feito');
+        q.pixContinuar.onclick = () => sair(true);
+      } else {
+        q.pixSt.textContent = 'Pagamento confirmado! Preparando o vídeo…';
+        setTimeout(() => sair(true), 700);
       }
-      api.track('camera-pix-gerado');
-      q.pixQr.src = `data:image/png;base64,${cob.qrPng}`;
-      q.pixQr.hidden = false;
+    };
+    q.pixCancelar.onclick = async () => {
+      if (acabou) return;
+      if (cobAtual) {
+        // pode ter pago agora mesmo: confere uma última vez antes de largar o Pix
+        clearTimeout(timer);
+        q.pixCancelar.disabled = true;
+        q.pixSt.textContent = 'Conferindo o pagamento…';
+        const r = await consultar(cobAtual.id);
+        q.pixCancelar.disabled = false;
+        if (acabou) return;
+        if (r?.pago) { confirmar(r, cobAtual.id); return; }
+        // sem resposta (sem internet): guarda tudo para conferir depois; não pagou: esquece
+        if (r) { limparPendente(); esquecerAuto(); }
+      }
+      api.track('camera-pix-cancelado');
+      sair(false);
+    };
+
+    const carregarPlanos = async (cupom) => {
+      q.planoPacote.disabled = q.planoVideo.disabled = true;
+      q.pixSt.textContent = 'Carregando…';
+      try {
+        planos = falso ? falso.planos(cupom) : await pedir(`/planos?cupom=${encodeURIComponent(cupom || '')}`);
+      } catch { planos = null; }
+      if (acabou) return;
+      if (planos?.video == null) { planos = null; semInternet = true; q.pixSt.textContent = semNet; return; }
+      semInternet = false;
+      guardarPrecos(planos);
+      q.precoVideo.textContent = reais(planos.video);
+      const comDesconto = planos.cupom && planos.pacote < planos.pacoteCheio;
+      q.precoPacote.innerHTML = comDesconto ? `<s>${reais(planos.pacoteCheio)}</s> ${reais(planos.pacote)}` : reais(planos.pacote);
+      q.planoPacote.disabled = q.planoVideo.disabled = false;
+      // planos a mais que o dono pôs à venda (Temporada, Anual, Criatório...)
+      q.planosExtra.replaceChildren(...(planos.planos || []).filter((p) => p.id !== 'video' && p.id !== 'pacote').map((p) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn ghost cam-plano';
+        const nome = document.createElement('span');
+        nome.textContent = p.aparelhos > 2 ? `${p.nome} · ${p.aparelhos} celulares` : p.nome;
+        const preco = document.createElement('b');
+        preco.innerHTML = p.preco < p.cheio ? `<s>${reais(p.cheio)}</s> ${reais(p.preco)}` : reais(p.preco);
+        b.append(nome, preco);
+        b.onclick = () => pagar(p.id);
+        return b;
+      }));
+      q.pixSt.textContent = '';
+      if (!cupom) return;
+      if (planos.cupom) {
+        salvarPref(CUPOM_KEY, planos.cupom);
+        q.cupom.value = planos.cupom;
+        q.pixSt.textContent = comDesconto ? `✓ Cupom ${planos.cupom}: desconto nos planos Pro` : `✓ Cupom ${planos.cupom} aplicado`;
+        q.temCod.open = false;
+      } else {
+        try { localStorage.removeItem(CUPOM_KEY); } catch { /* ok */ }
+        q.pixSt.textContent = 'Não achamos esse cupom. Confira as letras.';
+      }
+    };
+    const escolherDeNovo = (aviso) => {
+      cobAtual = null;
+      checar = null;
+      clearTimeout(timer);
+      etapa('planos');
+      carregarPlanos(q.cupom.value).then(() => { if (!acabou && planos) q.pixSt.textContent = aviso; });
+    };
+
+    // mostra o Pix (copia e cola e QR Code) e fica conferindo até cair
+    const esperar = (cob, imediato = false) => {
+      cobAtual = cob;
+      etapa('pagar');
+      if (cob.valor > 0) q.pixValor.textContent = reais(cob.valor);
+      q.pixQr.src = cob.qrPng ? `data:image/png;base64,${cob.qrPng}` : '';
+      q.pixQr.hidden = !cob.qrPng;
+      q.pixOutro.open = false;
+      q.pixCodigo.hidden = true;
       q.pixCodigo.value = cob.copiaECola;
       q.pixCopiar.disabled = false;
+      q.pixCopiar.textContent = 'Copiar código Pix';
       q.pixCopiar.onclick = async () => {
         try {
           await navigator.clipboard.writeText(cob.copiaECola);
-          q.pixCopiar.textContent = 'Código copiado ✓ Cole no app do banco';
+          q.pixCopiar.textContent = '✓ Copiado! Agora abra o app do banco';
         } catch {
+          q.pixCodigo.hidden = false;
           q.pixCodigo.focus();
           q.pixCodigo.select();
-          q.pixCopiar.textContent = 'Selecione o código acima e copie';
+          q.pixCopiar.textContent = 'Segure o dedo no código acima e copie';
         }
       };
-      q.pixSt.textContent = 'Aguardando o pagamento… Pague no app do banco e volte aqui.';
+      q.pixSt.textContent = imediato ? 'Conferindo o pagamento…' : '⏳ Esperando o pagamento…';
       const expira = Date.parse(cob.expiraEm) || Date.now() + 30 * 60_000;
+      let consultando = false;
       checar = async () => {
-        if (acabou) return;
-        if (Date.now() > expira) { q.pixSt.textContent = 'Este Pix expirou. Toque em Cancelar e aprove de novo.'; return; }
-        try {
-          const r = falso ? falso.status() : await (await fetch(`${base}/pix/${encodeURIComponent(cob.id)}`)).json();
-          if (r?.pago) {
-            pago = cob.id;
-            api.track('camera-pix-pago');
-            q.pixSt.textContent = 'Pagamento confirmado! Preparando o vídeo…';
-            setTimeout(() => sair(true), 700);
-            return;
-          }
-        } catch { /* tenta de novo */ }
+        if (acabou || consultando || cobAtual !== cob) return;
+        consultando = true;
+        const r = await consultar(cob.id);
+        consultando = false;
+        if (acabou || cobAtual !== cob) return;
+        const sit = r ? CB.situacaoPendente({ expiraEm: new Date(expira).toISOString() }, r.pago) : null;
+        if (sit === 'pago') { confirmar(r, cob.id); return; }
+        if (sit === 'vencido' || (!r && Date.now() > expira + 60_000)) {
+          // venceu sem pagar: escolhe e gera outro Pix ali mesmo
+          limparPendente();
+          escolherDeNovo('Aquele Pix venceu sem pagamento. Escolha de novo para gerar outro.');
+          return;
+        }
+        q.pixSt.textContent = '⏳ Esperando o pagamento…';
         timer = setTimeout(checar, 3000);
       };
       // ao voltar do app do banco, confere na hora
+      document.removeEventListener('visibilitychange', aoVoltar);
       document.addEventListener('visibilitychange', aoVoltar);
-      timer = setTimeout(checar, 3000);
-    })();
+      timer = setTimeout(checar, imediato ? 0 : 3000);
+    };
+
+    const pagar = async (produto) => {
+      if (!planos) return;
+      api.track(`camera-pix-plano-${produto}`);
+      etapa('pagar');
+      const escolhido = planos.planos?.find((p) => p.id === produto);
+      const valorTela = escolhido ? escolhido.preco : produto === 'pacote' ? planos.pacote : planos.video;
+      q.pixValor.textContent = reais(valorTela);
+      q.pixQr.hidden = true;
+      q.pixOutro.open = false;
+      q.pixCodigo.hidden = true;
+      q.pixCodigo.value = '';
+      q.pixCopiar.disabled = true;
+      q.pixCopiar.textContent = 'Copiar código Pix';
+      q.pixSt.textContent = 'Gerando o Pix…';
+      let cob = null;
+      try {
+        // ref: link de divulgador aberto neste celular (o servidor só considera os últimos 30 dias)
+        let ref = null;
+        try { ref = JSON.parse(localStorage.getItem('contador-cantos.ref') || 'null'); } catch { /* sem link */ }
+        cob = falso ? falso.cob(produto, valorTela) : await pedir('/pix', { produto, cupom: planos.cupom || '', ref });
+      } catch { /* sem internet */ }
+      if (acabou) return;
+      if (cob?.foraDeVenda) { escolherDeNovo(cob.erro); return; } // o dono tirou o plano da venda
+      if (!cob?.id) {
+        semInternet = !cob;
+        q.pixSt.textContent = cob ? 'Não deu para gerar o Pix agora. Toque em Voltar e tente de novo.' : semNet;
+        return;
+      }
+      api.track('camera-pix-gerado');
+      // guarda o vídeo e o Pix antes da pessoa sair para o banco
+      const vid = await protegerVideo();
+      if (acabou) return;
+      if (vid) salvarPref(PEND_KEY, JSON.stringify(CB.novoPendente(cob, vid, cob.produto || produto)));
+      esperar(cob);
+    };
+
+    q.planoPacote.onclick = () => pagar('pacote');
+    q.planoVideo.onclick = () => pagar('video');
+    // um campo só: código do pacote (STRIKE-XXXXXX) ou cupom de desconto
+    const ativarCodigo = async (codigo) => {
+      q.pixSt.textContent = 'Conferindo o código…';
+      let r = null;
+      try { r = falso ? falso.passe(codigo) : await pedir('/passe', { codigo, aparelho: aparelho() }); } catch { /* sem internet */ }
+      if (acabou) return true;
+      if (r?.ativo) {
+        guardarPasse(r.codigo, r.expira, r);
+        api.track('camera-passe-ativado');
+        if (CB.limitado(r) && !(r.restam > 0)) {
+          q.pixSt.textContent = 'Este código já liberou todos os vídeos dele.';
+          return true;
+        }
+        // código com limite: o vídeo é gasto logo depois (garantirPagamento), conferido no servidor
+        if (!CB.limitado(r)) pago = 'passe';
+        q.pixSt.textContent = CB.textoPasse(lerPasse());
+        setTimeout(() => sair(true), 900);
+        return true;
+      }
+      q.pixSt.textContent = r?.erro || 'Sem internet agora. Tente de novo quando tiver sinal.';
+      return !!r;
+    };
+    q.cupomOk.onclick = async () => {
+      const txt = q.cupom.value.trim();
+      if (!txt) { q.cupom.focus(); return; }
+      q.cupomOk.disabled = true;
+      const limpo = txt.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      try {
+        if (limpo.startsWith('STRIKE')) { await ativarCodigo(txt); return; }
+        await carregarPlanos(txt);
+        // não era cupom: pode ser o código do pacote digitado sem o STRIKE
+        if (!acabou && planos && !planos.cupom && limpo.length === 6) await ativarCodigo(txt);
+      } finally { q.cupomOk.disabled = false; }
+    };
+    q.cupom.onkeydown = (e) => { if (e.key === 'Enter') q.cupomOk.click(); };
+
+    q.cupom.value = lerPref(CUPOM_KEY, '');
+    q.temCod.open = false;
+    q.precoVideo.textContent = q.precoPacote.textContent = '…';
+    q.planosExtra.replaceChildren();
+    mostrarPix(true);
+    if (pend) { esperar(pend, true); return; }
+    etapa('planos');
+    // aviso: ex. "Este código já liberou os 5 vídeos dele." (mostrado depois de carregar os planos)
+    carregarPlanos(q.cupom.value).then(() => { if (aviso && !acabou && planos && !q.pixSt.textContent) q.pixSt.textContent = aviso; });
   });
+}
+
+// Guarda a gravação no celular (como o "Liberar depois") para não perder o vídeo se o
+// navegador fechar enquanto a pessoa paga no app do banco. Devolve o id guardado.
+async function protegerVideo() {
+  if (salvoId || autoId) return salvoId || autoId;
+  if (!arquivo) return null;
+  const v = { ...registroVideo(), auto: true };
+  try { await VS.salvar(v); } catch { return null; } // sem espaço: segue sem a proteção
+  autoId = v.id;
+  return v.id;
+}
+
+// Larga o vídeo guardado sozinho (já entregue, descartado ou Pix desistido).
+function esquecerAuto() {
+  if (!autoId) return;
+  const id = autoId;
+  autoId = null;
+  if (lerPendente()?.video === id) limparPendente();
+  VS.apagar(id).catch(() => {});
+}
+
+function registroVideo() {
+  return {
+    id: gravId || VS.novoId(), criado: Date.now(), arquivo, eventos, sessDur, pvDur, horiz, qual, fps: fpsRec,
+    corte: { ...corte }, pago,
+    ave: api.getSession().bird.trim(), dono: api.getOwner().trim(), especie: api.getSpecies(),
+  };
+}
+
+// Manda o código do pacote para a própria pessoa (WhatsApp ou outro app), para não perder.
+async function mandarCodigo(r) {
+  const texto = CB.mensagemCodigo(r.codigo, r.expira, r.aparelhos);
+  api.track('camera-codigo-enviado');
+  try {
+    if (navigator.share) { await navigator.share({ text: texto }); return; }
+  } catch (err) {
+    if (err?.name === 'AbortError') return;
+  }
+  window.open(`https://wa.me/?text=${encodeURIComponent(texto)}`, '_blank', 'noopener');
+}
+
+function guardarPrecos(p) {
+  if (Number(p?.video) > 0) salvarPref(PRECOS_KEY, JSON.stringify({ video: p.video, pacote: p.pacote }));
+}
+
+// Preços atuais em segundo plano (com o cupom guardado), para o botão e a prévia.
+async function atualizarPrecos() {
+  const base = pixApi();
+  if (!base || base === 'fake' || !navigator.onLine) {
+    if (base === 'fake') guardarPrecos(pixFalso().planos(lerPref(CUPOM_KEY, '')));
+    return;
+  }
+  try {
+    const r = await fetch(`${base}/planos?cupom=${encodeURIComponent(lerPref(CUPOM_KEY, ''))}`);
+    guardarPrecos(await r.json());
+    if (phase === 'previa' && root) atualizarTimeline();
+  } catch { /* sem internet: fica o que estava guardado */ }
+}
+
+// Abre o vídeo do Pix que ficou no meio (navegador fechou no banco) e confere o pagamento.
+async function retomarPendente(pend) {
+  const v = await VS.obter(pend.video).catch(() => null);
+  if (!v) { limparPendente(); return false; }
+  await abrirSalvo(v.id);
+  if (v.auto) { autoId = v.id; salvoId = null; q.discard.textContent = APAGAR; }
+  if (pago) { limparPendente(); return true; }
+  api.track('camera-pix-retomado');
+  const ok = await garantirPagamento(pend);
+  if (ok) {
+    q.pvInfo.hidden = false;
+    q.pvInfo.classList.add('ok');
+    q.pvInfo.textContent = '✓ Pagamento confirmado! Toque no botão abaixo para salvar o vídeo.';
+  }
+  return true;
+}
+
+// Libera esta gravação: código sem limite libera direto; código com limite gasta 1 vídeo
+// (conferido no servidor); senão Pix (avulso ou pacote).
+async function garantirPagamento(pend = null, tentativa = 0) {
+  if (!cobrando() || pago) return true;
+  const guardado = () => salvoId || autoId;
+  const marcar = () => { if (guardado()) VS.atualizar(guardado(), { pago }).catch(() => {}); atualizarTimeline(); };
+  let aviso = '';
+  if (passeAtivo()) {
+    if (!passeLimitado()) { pago = 'passe'; marcar(); return true; }
+    const r = await gastarVideo();
+    if (r === true) { marcar(); return true; }
+    if (r === 'sem-internet') { atualizarTimeline(); return false; }
+    aviso = r; // acabou ou foi cancelado: segue para o Pix com o aviso
+  }
+  const p = pend || lerPendente();
+  const ok = await cobrarPix(p && p.video === guardado() ? p : null, aviso);
+  if (!ok) { atualizarTimeline(); return false; }
+  // acabou de ativar um código com limite: gasta 1 vídeo dele agora
+  if (!pago && passeLimitado() && tentativa < 1) return garantirPagamento(null, tentativa + 1);
+  marcar();
+  return !!pago;
+}
+
+// Gasta 1 vídeo do código com limite. true = liberado; 'sem-internet'; ou o aviso do servidor.
+async function gastarVideo() {
+  const p = lerPasse();
+  const base = pixApi();
+  q.pvInfo.hidden = false;
+  q.pvInfo.classList.remove('ok');
+  q.pvInfo.textContent = 'Conferindo seu código…';
+  let r = null;
+  let status = 0;
+  if (base === 'fake') { r = pixFalso().usar(p.codigo, gravId); status = r.ok ? 200 : 403; } else {
+    try {
+      const res = await fetch(`${base}/passe/usar`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ codigo: p.codigo, aparelho: aparelho(), video: gravId }),
+      });
+      status = res.status;
+      r = await res.json();
+    } catch { /* sem internet */ }
+  }
+  if (r?.ok) {
+    guardarPasse(r.codigo, r.expira, r);
+    pago = 'passe';
+    api.track('camera-codigo-usado');
+    q.pvInfo.classList.add('ok');
+    q.pvInfo.textContent = r.restam > 0
+      ? `✓ Liberado pelo código. Restam ${r.restam} ${r.restam === 1 ? 'vídeo' : 'vídeos'}.`
+      : '✓ Liberado pelo código. Este foi o último vídeo dele.';
+    return true;
+  }
+  if (!r || status >= 500) {
+    semInternet = true;
+    q.pvInfo.textContent = 'Seu código conta os vídeos e precisa de internet para liberar. Toque em "Liberar depois": o vídeo fica guardado e você libera em casa.';
+    return 'sem-internet';
+  }
+  if (r.esgotado) guardarPasse(p.codigo, p.expira, { usos: r.usos, restam: 0 });
+  else if (status === 404 || status === 409) { try { localStorage.removeItem(PASSE_KEY); } catch { /* ok */ } }
+  else if (status === 410) guardarPasse(p.codigo, r.expira || p.expira, p);
+  q.pvInfo.textContent = textoCobranca();
+  return r.erro || 'Seu código não liberou este vídeo.';
+}
+
+// Confere em silêncio, com internet, se o pacote guardado ainda vale (e a data certa).
+async function conferirPasse() {
+  const p = lerPasse();
+  const base = pixApi();
+  if (!p || !base || base === 'fake' || !navigator.onLine) return;
+  try {
+    const r = await fetch(`${base}/passe`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ codigo: p.codigo, aparelho: aparelho() }),
+    });
+    const d = await r.json();
+    if (d?.ativo) guardarPasse(d.codigo, d.expira, d);
+    else if (r.status === 410) guardarPasse(p.codigo, d.expira || p.expira); // venceu: guarda para avisar
+    else if (r.status === 404 || r.status === 409) localStorage.removeItem(PASSE_KEY);
+  } catch { /* sem internet: vale o que está guardado */ }
 }
 
 async function aprovar() {
@@ -1290,13 +2242,8 @@ async function aprovar() {
   // o áudio do trecho só pode ser ligado dentro do toque: cria aqui, antes de qualquer espera
   const ac = new (window.AudioContext || window.webkitAudioContext)();
   ac.resume().catch(() => {});
-  // cobrança: R$ 1 no Pix, uma vez por gravação
-  if (cobrando() && !pago) {
-    const ok = await cobrarPix();
-    if (!ok) { ac.close().catch(() => {}); return; }
-    atualizarTimeline();
-  }
-  const inicioPrep = performance.now();
+  // cobrança: pacote ativo libera direto; senão Pix (avulso, uma vez por gravação, ou pacote)
+  if (!(await garantirPagamento())) { ac.close().catch(() => {}); return; }
   try {
     try {
       try {
@@ -1321,8 +2268,11 @@ async function aprovar() {
   }
   mostrarExportando(false);
   // compartilhar exige um toque novo (o anterior "venceu" durante a preparação)
-  q.approve.textContent = 'Enviar / salvar vídeo';
-  q.pvInfo.textContent = 'Vídeo pronto em ' + Math.round((performance.now() - inicioPrep) / 1000) + ' s! Toque em "Enviar / salvar vídeo".';
+  q.approve.textContent = '📤 Enviar ou salvar o vídeo';
+  q.editar.hidden = true;
+  q.pvInfo.hidden = false;
+  q.pvInfo.classList.add('ok');
+  q.pvInfo.textContent = '✓ Vídeo pronto! Toque no botão abaixo para mandar no WhatsApp ou salvar.';
 }
 
 async function entregar(file) {
@@ -1331,11 +2281,12 @@ async function entregar(file) {
       await navigator.share({ files: [file] });
       api.track('camera-video-compartilhado');
     } else baixar(file);
+    esquecerAuto(); // entregue: a cópia guardada para o Pix não precisa mais ocupar espaço
   } catch (err) {
-    if (err?.name !== 'AbortError') baixar(file);
+    if (err?.name !== 'AbortError') { baixar(file); esquecerAuto(); }
   }
-  q.approve.textContent = 'Salvar de novo';
-  q.discard.textContent = 'Nova parcial';
+  q.approve.textContent = '📤 Enviar ou salvar de novo';
+  q.discard.textContent = '● Gravar outro vídeo';
 }
 
 // Exportação rápida: lê os quadros direto do arquivo (sem tocar o vídeo), desenha o placar
@@ -1356,7 +2307,7 @@ async function exportarRapido(ini, fim, hardware) {
     const at = await input.getPrimaryAudioTrack();
     const largura = vt.displayWidth;
     const altura = vt.displayHeight;
-    const bitrate = QUALIDADES[qual].bitrate;
+    const bitrate = taxa(fpsRec);
     if (!(await MB.canEncodeVideo('avc', { width: largura, height: altura, bitrate }))) throw new Error('sem-encoder');
 
     const c = document.createElement('canvas');
@@ -1366,7 +2317,7 @@ async function exportarRapido(ini, fim, hardware) {
     const output = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: 'in-memory' }), target: new MB.BufferTarget() });
     // 'realtime' prioriza velocidade; a taxa de bits alta mantém a qualidade
     const vsrc = new MB.CanvasSource(c, { codec: 'avc', bitrate, keyFrameInterval: 2, latencyMode: 'realtime', ...hw });
-    output.addVideoTrack(vsrc, { frameRate: 30 });
+    output.addVideoTrack(vsrc, { frameRate: fpsRec });
     const somOk = at && ['aac', 'opus'].includes(at.codec);
     const asrc = somOk ? new MB.EncodedAudioPacketSource(at.codec) : null;
     if (asrc) output.addAudioTrack(asrc);
@@ -1403,7 +2354,7 @@ async function exportarRapido(ini, fim, hardware) {
           if (ts <= ultimoTs) continue; // quadro repetido no começo do trecho
           ultimoTs = ts;
           pintar(sample, sample.timestamp, false);
-          await vsrc.add(ts, sample.duration || 1 / 30);
+          await vsrc.add(ts, sample.duration || 1 / fpsRec);
           q.exportTxt.textContent = `Preparando o vídeo… ${Math.min(99, Math.round((ts / total) * 100))}% de ${fmtS(total)}.`;
         } finally {
           sample.close();
@@ -1509,13 +2460,13 @@ function cortar(ini, fim, ac) {
           desenharOverlay(g, estadoTrecho(v.currentTime, ini, fim, !!finalizando));
         };
         pintar();
-        const out = c.captureStream(30);
+        const out = c.captureStream(fpsRec);
         const dest = ac.createMediaStreamDestination();
         ac.createMediaElementSource(v).connect(dest); // som vai só para o arquivo, não para o alto-falante
         for (const t of dest.stream.getAudioTracks()) out.addTrack(t);
         const tipo = tipoVideo();
         try {
-          rec = new MediaRecorder(out, { ...(tipo && { mimeType: tipo }), videoBitsPerSecond: QUALIDADES[qual].bitrate, audioBitsPerSecond: 128_000 });
+          rec = new MediaRecorder(out, { ...(tipo && { mimeType: tipo }), videoBitsPerSecond: taxa(fpsRec), audioBitsPerSecond: 128_000 });
         } catch { rec = new MediaRecorder(out); }
         rec.ondataavailable = (e) => { if (e.data?.size) partes.push(e.data); };
         rec.onstop = () => {
@@ -1545,6 +2496,161 @@ function cortar(ini, fim, ac) {
       }
     });
   });
+}
+
+// ---------- vídeos guardados para liberar depois (sem internet no clube) ----------
+async function contarGuardados() {
+  const n = await VS.pendentes();
+  if (!q.videos) return;
+  q.videos.hidden = n === 0;
+  q.videos.textContent = `📼 Vídeos para liberar (${n})`;
+}
+
+async function guardarParaDepois() {
+  if (!arquivo || exportando) return;
+  // já guardado sozinho para o Pix: vira um vídeo da lista "para liberar"
+  const v = autoId ? { ...(await VS.obter(autoId).catch(() => null) || registroVideo()), auto: false } : registroVideo();
+  if (autoId) { v.id = autoId; autoId = null; }
+  q.depois.disabled = true;
+  try {
+    await VS.salvar(v);
+  } catch {
+    q.depois.disabled = false;
+    q.pvInfo.textContent = 'Não deu para guardar o vídeo (falta espaço no celular?).';
+    return;
+  }
+  salvoId = v.id;
+  ident = { ave: v.ave, dono: v.dono, especie: v.especie };
+  api.track('camera-guardou');
+  // Android: avisa sozinho quando a internet voltar (mesmo com o app fechado)
+  if (!navigator.onLine) navigator.serviceWorker?.ready.then((r) => r.sync?.register('videos-pendentes')).catch(() => {});
+  mostrarLembrete();
+}
+
+function mostrarLembrete() {
+  const d = VS.horarioSugerido();
+  q.hora.value = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  q.agenda.textContent = '📅 Pôr lembrete na agenda';
+  q.lembrete.hidden = false;
+  for (const el of [q.pvRow, q.corte, q.tl, q.pvInfo, q.depois, q.discard]) el.hidden = true;
+}
+
+async function porNaAgenda() {
+  const [h, m] = (q.hora.value || '13:30').split(':').map(Number);
+  const quando = new Date();
+  quando.setHours(h, m, 0, 0);
+  if (quando.getTime() < Date.now()) quando.setDate(quando.getDate() + 1); // horário já passou: amanhã
+  const n = Math.max(1, await VS.pendentes());
+  const ics = new File([VS.lembreteIcs(quando, n)], 'lembrete-videos-da-roda.ics', { type: 'text/calendar' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(ics);
+  a.download = ics.name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+  q.agenda.textContent = `✓ Lembrete das ${q.hora.value} criado. Abra o arquivo para pôr na agenda`;
+  api.track('camera-lembrete-agenda');
+}
+
+async function abrirLista() {
+  if (phase !== 'idle' && phase !== 'lista') return;
+  mostrar('lista');
+  let itens = [];
+  try { itens = await VS.listar(); } catch { /* sem armazenamento */ }
+  let usado = '';
+  try {
+    const e = await navigator.storage?.estimate?.();
+    if (e?.usage) usado = ` · ${Math.round(e.usage / 1e6)} MB usados no celular`;
+  } catch { /* ok */ }
+  q.listaSub.textContent = itens.length
+    ? `${itens.length} ${itens.length === 1 ? 'vídeo guardado' : 'vídeos guardados'}${usado}. Somem sozinhos em ${VS.VALIDADE_DIAS} dias.`
+    : 'Nenhum vídeo guardado.';
+  q.listaItens.replaceChildren(...itens.map((v) => {
+    const li = document.createElement('li');
+    li.className = 'cam-item';
+    const d = new Date(v.criado);
+    const quando = `${d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })} ${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
+    const n = v.eventos.filter((e) => e < v.sessDur).length;
+    const info = document.createElement('div');
+    info.className = 'cam-item-info';
+    const t = document.createElement('strong');
+    t.textContent = v.ave || 'Ave sem nome';
+    const sub = document.createElement('span');
+    sub.textContent = `${quando} · vídeo ${fmtS(v.sessDur)} · ${n} cantos · ${Math.max(1, Math.round(v.arquivo.size / 1e6))} MB`;
+    const st = document.createElement('span');
+    st.className = v.pago ? 'cam-item-pago' : 'cam-item-pend';
+    st.textContent = v.pago ? 'Liberado ✓ (pode baixar de novo)' : `Falta liberar · some em ${VS.diasRestantes(v)} ${VS.diasRestantes(v) === 1 ? 'dia' : 'dias'}`;
+    info.append(t, sub, st);
+    const abrirB = document.createElement('button');
+    abrirB.type = 'button';
+    abrirB.className = 'btn primary';
+    abrirB.textContent = v.pago ? 'Abrir' : 'Liberar';
+    abrirB.addEventListener('click', () => abrirSalvo(v.id));
+    const apagarB = document.createElement('button');
+    apagarB.type = 'button';
+    apagarB.className = 'btn ghost';
+    apagarB.textContent = 'Apagar';
+    apagarB.addEventListener('click', async () => {
+      if (!confirm(v.pago ? 'Apagar este vídeo do celular?' : 'Apagar este vídeo? Ele ainda não foi liberado.')) return;
+      await VS.apagar(v.id).catch(() => {});
+      api.track('camera-guardado-apagado');
+      abrirLista();
+    });
+    const acoes = document.createElement('div');
+    acoes.className = 'cam-item-acoes';
+    acoes.append(abrirB, apagarB);
+    li.append(info, acoes);
+    return li;
+  }));
+}
+
+// Abre um vídeo guardado na prévia, do jeito que estava (trecho, toques, ave e proprietário).
+async function abrirSalvo(id) {
+  const v = await VS.obter(id).catch(() => null);
+  if (!v) { abrirLista(); return; }
+  cancelAnimationFrame(raf);
+  pararCamera();
+  limparPrevia();
+  salvoId = v.id;
+  gravId = v.id;
+  autoId = null;
+  ident = { ave: v.ave, dono: v.dono, especie: v.especie };
+  eventos = v.eventos;
+  sessDur = v.sessDur;
+  pvDur = v.pvDur;
+  pago = v.pago || null;
+  qual = QUALIDADES[v.qual] ? v.qual : qual;
+  fpsRec = v.fps || 30;
+  medidas(!!v.horiz);
+  arquivo = v.arquivo;
+  tipoArquivo = v.arquivo.type;
+  arquivoPronto = null;
+  const pl = layout().placar;
+  const pct = (a, t) => `${(a / t) * 100}%`;
+  Object.assign(q.pvCover.style, { left: pct(pl.x, W), top: pct(pl.y, H), width: pct(pl.w, W), height: pct(pl.h, H) });
+  q.pv.classList.toggle('deitado', horiz);
+  previaUrl = URL.createObjectURL(v.arquivo);
+  q.pvVideo.src = previaUrl;
+  q.pvVideo.muted = false;
+  corte = { ...v.corte };
+  janela = 60;
+  melhor = melhorTrecho();
+  q.pvInfo.classList.remove('ok');
+  q.pvInfo.textContent = pago
+    ? 'Já pago: pode baixar de novo ou escolher outro trecho.'
+    : textoCobranca();
+  q.discard.textContent = 'Voltar';
+  q.pvInfo.hidden = !q.pvInfo.textContent;
+  fecharEditor();
+  q.lembrete.hidden = true;
+  q.depois.hidden = true;
+  mostrarExportando(false);
+  mostrar('previa');
+  atualizarTimeline();
+  cancelAnimationFrame(rafPv);
+  loopPrevia();
+  api.track('camera-guardado-aberto');
 }
 
 function baixar(file) {

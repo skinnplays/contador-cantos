@@ -1,25 +1,321 @@
-// Cobrança Pix do vídeo da parcial (Contador Strike), via Mercado Pago.
-// Roda na Cloudflare (Workers). A chave do Mercado Pago NÃO fica aqui: é o segredo
-// MP_ACCESS_TOKEN, gravado com `npx wrangler secret put MP_ACCESS_TOKEN`.
+// Cobrança Pix do vídeo da parcial (Contador Strike), via Mercado Pago, e painel dos divulgadores.
+// Roda na Cloudflare (Workers). Segredos (nunca no código):
+//   MP_ACCESS_TOKEN  chave do Mercado Pago          npx wrangler secret put MP_ACCESS_TOKEN
+//   ADMIN_TOKEN      senha do painel do dono        npx wrangler secret put ADMIN_TOKEN
+//   SESSAO_SEGREDO   assina o login dos divulgadores npx wrangler secret put SESSAO_SEGREDO
 //
-//   POST /pix        cria uma cobrança Pix de R$ 1  -> { id, copiaECola, qrPng, expiraEm }
-//   GET  /pix/:id    situação da cobrança           -> { status, pago }
+//   GET  /planos?cupom=X     planos à venda e preços (com o desconto do cupom, se valer)
+//   POST /pix                cria um Pix {produto: id do plano, cupom?, ref?:{cupom, em}}
+//   GET  /pix/:id?ap=...     situação; se for plano com dias pago, devolve o código de acesso
+//   POST /passe              ativa/confere um código {codigo, aparelho}
+//   POST /clique             alguém abriu o link de um divulgador {cupom, aparelho}
+//   POST /mp/aviso           aviso do Mercado Pago (pagamento mudou): registra a venda
+//   POST /parceiro/entrar    login do divulgador {cupom, senha} -> {token}
+//   GET  /parceiro/painel    números do divulgador (?de=AAAA-MM-DD&ate=AAAA-MM-DD)
+//   POST /parceiro/senha     troca a senha {atual, nova}
+//   GET  /admin/parceiros    todos os divulgadores com totais (dono)
+//   POST /admin/parceiro     cria/edita divulgador {cupom, nome, comissao, desconto, senha?, ativo}
+//   GET  /admin/planos       planos (preço, dias, celulares, à venda ou não) e vendas de cada um
+//   POST /admin/plano        edita um plano {id, nome, preco, dias, aparelhos, ativo}
+//   POST /admin/repasse      registra um pagamento feito ao divulgador {cupom, valor, obs}
+//   GET  /admin/vendas?cupom=X  vendas de um divulgador
+//   POST /admin/cortesia     gera código grátis {obs, dias|null, aparelhos|null, videos|null} (null = sem limite)
+//   GET  /admin/cortesias    códigos cortesia com uso
+//   POST /admin/cortesia/cancelar  {codigo}
+//   POST /passe/usar         gasta 1 vídeo de um código com limite {codigo, aparelho, video}
 //
-// O app consulta a situação a cada poucos segundos até o pagamento cair.
+// Planos (Strike Pro): vídeo avulso, Pro 30 dias, Temporada (6 meses), Anual e Criatório (5 celulares).
+// Os planos com dias geram um código STRIKE-XXXXXX, pago uma vez, sem renovação automática.
+// O dono muda preço, dias, celulares e o que está à venda no admin.html (tabela "planos" do D1).
+// Códigos ficam no KV "PASSES"; planos, divulgadores, cliques e vendas no D1 "DB" (schema.sql).
+// Uma compra conta para o divulgador quando usa o cupom dele ou quando o celular abriu o link
+// dele nos últimos 30 dias.
 
-const VALOR = 1.0;
-const DESCRICAO = 'Vídeo da parcial - Contador Strike';
+const DIAS_PACOTE = 30;
+const MAX_APARELHOS = 2;
+// código cortesia "nunca vence": uma data bem longe (o app só compara datas)
+export const SEM_VENCIMENTO = '2099-12-31T23:59:59.000Z';
+const VIDEOS_LEMBRADOS = 500; // ids de vídeo já liberados por código (liberar de novo não gasta)
 const VALIDADE_MIN = 30;
+const DIAS_LINK = 30;
+const DIA_MS = 86_400_000;
+const SESSAO_DIAS = 30;
+const MAX_TENTATIVAS = 8; // erros de senha por cupom por hora
+const PBKDF2_VOLTAS = 10_000; // leve: o plano grátis do Workers tem pouco tempo de CPU
 const MP = 'https://api.mercadopago.com/v1/payments';
+// planos de fábrica; o que o dono mudar no admin fica no D1 e vale por cima destes.
+// video e pacote estão sempre à venda (são os dois botões principais do app).
+const PLANOS_PADRAO = [
+  { id: 'video', nome: 'Vídeo avulso', preco: null, dias: 0, aparelhos: 0, ativo: 1 },
+  { id: 'pacote', nome: 'Pro 30 dias', preco: null, dias: 30, aparelhos: 2, ativo: 1 },
+  { id: 'pro180', nome: 'Pro Temporada (6 meses)', preco: 89.9, dias: 180, aparelhos: 2, ativo: 0 },
+  { id: 'pro365', nome: 'Pro Anual', preco: 149.9, dias: 365, aparelhos: 2, ativo: 0 },
+  { id: 'criatorio', nome: 'Criatório (5 celulares)', preco: 49.9, dias: 30, aparelhos: 5, ativo: 0 },
+];
+const SEMPRE_A_VENDA = ['video', 'pacote'];
+// nome do produto guardado no Mercado Pago (os dois antigos continuam iguais)
+const metaDe = (id) => ({ video: 'video-parcial', pacote: 'pacote-30d' }[id] || `plano-${id}`);
+const idDeMeta = (m) => PLANOS_PADRAO.find((p) => metaDe(p.id) === m)?.id || null;
+const LETRAS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // sem 0/O e 1/I, para não confundir
+
+const centavos = (v) => Math.round(Number(v) * 100);
+const reais2 = (v) => Math.round(Number(v) * 100) / 100;
+const aparelhoOk = (a) => typeof a === 'string' && /^[\w-]{8,64}$/.test(a);
+const diaOk = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
+/** dia AAAA-MM-DD no horário de Brasília (sem horário de verão desde 2019) */
+export const diaBR = (ms = Date.now()) => new Date(ms - 3 * 3_600_000).toISOString().slice(0, 10);
+
+/** cupom em maiúsculas, só letras, números, - e _ (2 a 20); senão '' */
+export function normCupom(txt) {
+  const s = String(txt || '').trim().toUpperCase();
+  return /^[A-Z0-9_-]{2,20}$/.test(s) ? s : '';
+}
+
+/** Planos de fábrica com o que o dono mudou no admin (`linhas` = tabela planos do D1). */
+export function montarPlanos(env, linhas = []) {
+  const mudou = Object.fromEntries((linhas || []).map((l) => [l.id, l]));
+  return PLANOS_PADRAO.map((base) => {
+    const p = { ...base, ...(mudou[base.id] || {}) };
+    if (p.preco == null) p.preco = Number(base.id === 'video' ? env.PRECO_VIDEO || 1 : env.PRECO_PACOTE || 19.9);
+    return {
+      id: base.id, nome: String(p.nome), preco: reais2(p.preco), dias: Number(p.dias) || 0,
+      aparelhos: Number(p.aparelhos) || 0, ativo: SEMPRE_A_VENDA.includes(base.id) || Number(p.ativo) === 1 ? 1 : 0,
+    };
+  });
+}
+
+/** preço com desconto de X%, arredondado para baixo de 10 em 10 centavos (19,90 - 25% = 14,90) */
+export function comDesconto(preco, pct) {
+  const c = Math.round(preco * (100 - pct));
+  return Math.max(0.5, Math.floor(c / 10) / 10);
+}
+
+/**
+ * Preços dos planos à venda. `parceiro` (linha do D1) dá o desconto em % nos planos com dias (o
+ * avulso não tem desconto); sem ele, vale a lista CUPONS do wrangler.toml (modo antigo, só o
+ * pacote). `cupom` volta preenchido quando o cupom é de um divulgador válido, mesmo sem desconto.
+ * Os campos video, pacote e pacoteCheio continuam para o app antigo.
+ */
+export function precos(env, cupomPedido, parceiro, planos = montarPlanos(env)) {
+  const nome = normCupom(cupomPedido);
+  let cupom = null;
+  let desc = 0;
+  let fixoPacote = null;
+  if (parceiro && nome && parceiro.cupom === nome) {
+    cupom = nome;
+    desc = Math.min(90, Math.max(0, Number(parceiro.desconto) || 0));
+  } else {
+    let cupons = {};
+    try { cupons = JSON.parse(env.CUPONS || '{}'); } catch { /* sem cupons */ }
+    if (nome && Number(cupons[nome]) > 0) { cupom = nome; fixoPacote = Number(cupons[nome]); }
+  }
+  const lista = planos.filter((p) => p.ativo).map((p) => {
+    let preco = p.preco;
+    if (p.dias > 0 && desc > 0) preco = comDesconto(p.preco, desc);
+    if (p.id === 'pacote' && fixoPacote) preco = Math.min(fixoPacote, p.preco);
+    return { id: p.id, nome: p.nome, dias: p.dias, aparelhos: p.aparelhos, cheio: p.preco, preco };
+  });
+  const achar = (id) => lista.find((p) => p.id === id);
+  return { video: achar('video').preco, pacoteCheio: achar('pacote').cheio, pacote: achar('pacote').preco, cupom, desconto: desc, planos: lista };
+}
+
+/**
+ * De quem é a venda: o cupom aplicado na compra vale primeiro; senão o link aberto neste
+ * celular nos últimos 30 dias. Devolve {cupom, origem} ou null.
+ */
+export function atribuir(cupomAplicado, ref, agora = Date.now()) {
+  const c = normCupom(cupomAplicado);
+  if (c) return { cupom: c, origem: 'cupom' };
+  const r = normCupom(ref?.cupom);
+  const em = Number(ref?.em);
+  if (r && Number.isFinite(em) && em <= agora + DIA_MS && agora - em <= DIAS_LINK * DIA_MS) return { cupom: r, origem: 'link' };
+  return null;
+}
+
+export function normalizarCodigo(txt) {
+  const s = String(txt || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^STRIKE/, '');
+  return s.length === 6 ? `STRIKE-${s}` : null;
+}
+
+function novoCodigo() {
+  const b = crypto.getRandomValues(new Uint8Array(6));
+  return `STRIKE-${[...b].map((x) => LETRAS[x % LETRAS.length]).join('')}`;
+}
+
+// ---------- criptografia (Web Crypto, igual no Workers e no Node) ----------
+const enc = new TextEncoder();
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+export const sha256 = async (txt) => hex(await crypto.subtle.digest('SHA-256', enc.encode(txt)));
+
+/** compara sem revelar pelo tempo onde a diferença está */
+function igual(a, b) {
+  a = String(a); b = String(b);
+  let d = a.length ^ b.length;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) d |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  return d === 0;
+}
+
+export async function hashSenha(senha, sal = hex(crypto.getRandomValues(new Uint8Array(16)))) {
+  const chave = await crypto.subtle.importKey('raw', enc.encode(String(senha)), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode(sal), iterations: PBKDF2_VOLTAS }, chave, 256);
+  return { hash: hex(bits), sal };
+}
+
+async function hmac(segredo, txt) {
+  const k = await crypto.subtle.importKey('raw', enc.encode(segredo), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return b64url(await crypto.subtle.sign('HMAC', k, enc.encode(txt)));
+}
+/** token do divulgador: CUPOM.validade.assinatura */
+export async function criarToken(segredo, cupom, agora = Date.now()) {
+  const exp = agora + SESSAO_DIAS * DIA_MS;
+  return `${cupom}.${exp}.${await hmac(segredo, `${cupom}.${exp}`)}`;
+}
+export async function lerToken(segredo, token, agora = Date.now()) {
+  const [cupom, exp, sig] = String(token || '').split('.');
+  if (!normCupom(cupom) || !/^\d+$/.test(exp || '') || !sig) return null;
+  if (Number(exp) < agora) return null;
+  return igual(sig, await hmac(segredo, `${cupom}.${exp}`)) ? cupom : null;
+}
+
+// ---------- banco ----------
+const catalogo = async (env) => montarPlanos(env, env.DB ? (await env.DB.prepare('SELECT * FROM planos').all()).results : []);
+const parceiroAtivo = (env, cupom) => (env.DB && cupom
+  ? env.DB.prepare('SELECT * FROM parceiros WHERE cupom = ? AND ativo = 1').bind(cupom).first()
+  : null);
+
+/** Confere no Mercado Pago que o pagamento é nosso e no valor que cobramos. */
+async function buscarPagamento(env, id) {
+  const r = await fetch(`${MP}/${id}`, { headers: { Authorization: `Bearer ${env.MP_ACCESS_TOKEN}` } });
+  if (!r.ok) return null;
+  const pg = await r.json();
+  const meta = pg.metadata || {};
+  const produto = idDeMeta(meta.produto);
+  const nosso = produto && pg.payment_method_id === 'pix' && meta.app === 'contador-strike'
+    && centavos(pg.transaction_amount) === Number(meta.valor);
+  return nosso ? { pg, meta, produto } : null;
+}
+
+/**
+ * Guarda a venda (uma vez por pagamento). Todas as vendas entram, para o dono ver quanto vende cada
+ * plano; as sem divulgador ficam com cupom '' e origem 'direta'. A comissão é a do dia da venda.
+ */
+async function registrarVenda(env, { pg, meta, produto }) {
+  if (!env.DB || pg.status !== 'approved') return false;
+  let cupom = normCupom(meta.parceiro);
+  const p = cupom ? await env.DB.prepare('SELECT comissao FROM parceiros WHERE cupom = ?').bind(cupom).first() : null;
+  if (!p) cupom = '';
+  const valor = reais2(pg.transaction_amount);
+  const pct = p ? Number(p.comissao) || 0 : 0;
+  const quando = Date.parse(pg.date_approved || '') || Date.now();
+  const r = await env.DB.prepare('INSERT OR IGNORE INTO vendas (pagamento, cupom, produto, valor, comissao_pct, comissao_valor, origem, em, dia) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(String(pg.id), cupom, produto, valor, pct, reais2(valor * pct / 100), !cupom ? 'direta' : meta.origem === 'link' ? 'link' : 'cupom',
+      new Date(quando).toISOString(), diaBR(quando))
+    .run();
+  return (r?.meta?.changes ?? 0) > 0;
+}
+
+const SOMA_VENDAS = 'SELECT COUNT(*) AS n, COALESCE(SUM(valor), 0) AS valor, COALESCE(SUM(comissao_valor), 0) AS comissao FROM vendas';
+
+/** Saldo do divulgador: tudo o que ganhou, o que já recebeu e o que falta receber. */
+async function saldo(env, cupom) {
+  const g = await env.DB.prepare(`${SOMA_VENDAS} WHERE cupom = ?`).bind(cupom).first();
+  const r = await env.DB.prepare('SELECT COALESCE(SUM(valor), 0) AS v FROM repasses WHERE cupom = ?').bind(cupom).first();
+  const ganho = reais2(g.comissao);
+  const repassado = reais2(r.v);
+  return { ganho, repassado, aReceber: reais2(ganho - repassado), vendas: g.n, valor: reais2(g.valor) };
+}
+
+async function painel(env, cupom, de, ate) {
+  const p = await env.DB.prepare('SELECT cupom, nome, comissao, desconto FROM parceiros WHERE cupom = ?').bind(cupom).first();
+  if (!p) return null;
+  const cliques = await env.DB.prepare('SELECT COUNT(*) AS n FROM cliques WHERE cupom = ? AND dia BETWEEN ? AND ?').bind(cupom, de, ate).first();
+  const tot = await env.DB.prepare(`${SOMA_VENDAS} WHERE cupom = ? AND dia BETWEEN ? AND ?`).bind(cupom, de, ate).first();
+  const porProduto = (await env.DB.prepare('SELECT produto, COUNT(*) AS n, SUM(valor) AS valor FROM vendas WHERE cupom = ? AND dia BETWEEN ? AND ? GROUP BY produto').bind(cupom, de, ate).all()).results;
+  const cliquesDia = (await env.DB.prepare('SELECT dia, COUNT(*) AS n FROM cliques WHERE cupom = ? AND dia BETWEEN ? AND ? GROUP BY dia').bind(cupom, de, ate).all()).results;
+  const vendasDia = (await env.DB.prepare('SELECT dia, COUNT(*) AS n, SUM(comissao_valor) AS comissao FROM vendas WHERE cupom = ? AND dia BETWEEN ? AND ? GROUP BY dia').bind(cupom, de, ate).all()).results;
+  const ultimas = (await env.DB.prepare('SELECT em, produto, valor, comissao_valor AS comissao, origem FROM vendas WHERE cupom = ? AND dia BETWEEN ? AND ? ORDER BY em DESC LIMIT 50').bind(cupom, de, ate).all()).results;
+  const repasses = (await env.DB.prepare('SELECT em, valor, obs FROM repasses WHERE cupom = ? ORDER BY em DESC LIMIT 12').bind(cupom).all()).results;
+  // série por dia (no máximo 62 dias, para o gráfico)
+  const porDia = [];
+  const cd = Object.fromEntries(cliquesDia.map((x) => [x.dia, x.n]));
+  const vd = Object.fromEntries(vendasDia.map((x) => [x.dia, x]));
+  for (let t = Date.parse(`${de}T12:00:00Z`), fimT = Date.parse(`${ate}T12:00:00Z`); t <= fimT && porDia.length < 62; t += DIA_MS) {
+    const dia = new Date(t).toISOString().slice(0, 10);
+    porDia.push({ dia, cliques: cd[dia] || 0, vendas: vd[dia]?.n || 0, comissao: reais2(vd[dia]?.comissao || 0) });
+  }
+  return {
+    cupom: p.cupom, nome: p.nome, comissao: p.comissao, desconto: p.desconto,
+    // os preços que quem usa o cupom paga em cada plano à venda
+    planos: precos(env, p.cupom, p, await catalogo(env)).planos,
+    periodo: { de, ate },
+    cliques: cliques.n, vendas: tot.n, valor: reais2(tot.valor), ganho: reais2(tot.comissao),
+    porProduto: Object.fromEntries(porProduto.map((x) => [x.produto, { n: x.n, valor: reais2(x.valor) }])),
+    porDia, ultimas, repasses, saldo: await saldo(env, cupom),
+  };
+}
+
+// ---------- códigos (pagos e cortesia) ----------
+// passe no KV: {expira, aparelhos: [ids], max (null = sem limite), usos (null = vídeos à vontade),
+//               usados, videos: [ids já liberados], cortesia?, obs?, cancelado?}
+
+const maxAparelhos = (passe) => (passe.max === null ? Infinity : passe.max || MAX_APARELHOS);
+const restam = (passe) => (passe.usos == null ? null : Math.max(0, passe.usos - (passe.usados || 0)));
+
+/** O que o app precisa saber do código (validade e, se tiver limite, quantos vídeos restam). */
+export const infoPasse = (codigo, passe) => ({ ativo: true, codigo, expira: passe.expira, usos: passe.usos ?? null, restam: restam(passe) });
+
+/** Confere se o código vale e entra neste celular se ainda couber. Devolve [status, erro] ou null se ok. */
+function entrarNoAparelho(passe, aparelho) {
+  if (!passe || passe.cancelado) return [404, { erro: 'Código não encontrado.' }];
+  if (Date.parse(passe.expira) < Date.now()) return [410, { erro: 'Este pacote venceu.', vencido: true, expira: passe.expira }];
+  if (passe.aparelhos.includes(aparelho)) return null;
+  const max = maxAparelhos(passe);
+  if (passe.aparelhos.length >= max) return [409, { erro: `Este código já está em uso em ${max} ${max === 1 ? 'celular' : 'celulares'}.` }];
+  passe.aparelhos.push(aparelho);
+  passe.mudou = true;
+  return null;
+}
+
+/** Linha do código cortesia no painel do dono. */
+export function resumoCortesia(codigo, p) {
+  return {
+    obs: p.obs || '', criado: p.criado, expira: p.expira, nuncaVence: p.expira === SEM_VENCIMENTO,
+    celulares: p.aparelhos.length, maxCelulares: p.max ?? null, videos: p.usos ?? null, usados: p.usados || 0,
+    cancelado: p.cancelado || null, vencido: Date.parse(p.expira) < Date.now(),
+  };
+}
 
 export default {
   async fetch(req, env) {
+    const url = new URL(req.url);
+    const corpo = async () => { try { return await req.json(); } catch { return {}; } };
+
+    // aviso do Mercado Pago: vem do servidor deles (sem Origin). Não confia no corpo:
+    // busca o pagamento de novo no Mercado Pago antes de registrar.
+    if (req.method === 'POST' && url.pathname === '/mp/aviso') {
+      if (!env.MP_ACCESS_TOKEN) return new Response('sem configuração', { status: 503 });
+      const b = await corpo();
+      const tipo = b.type || b.topic || url.searchParams.get('type') || url.searchParams.get('topic');
+      const id = String(b.data?.id || url.searchParams.get('data.id') || url.searchParams.get('id') || '');
+      if (tipo === 'payment' && /^\d{1,20}$/.test(id)) {
+        try {
+          const pago = await buscarPagamento(env, id);
+          if (pago) await registrarVenda(env, pago);
+        } catch (err) {
+          console.log('falha no aviso', String(err));
+          return new Response('erro', { status: 500 }); // o Mercado Pago tenta de novo
+        }
+      }
+      return new Response('ok');
+    }
+
     const origem = req.headers.get('Origin') || '';
     const permitidas = (env.ORIGENS || 'https://contadorstrike.app').split(',').map((s) => s.trim());
     const cors = {
       'Access-Control-Allow-Origin': permitidas.includes(origem) ? origem : permitidas[0],
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
       'Access-Control-Max-Age': '86400',
       Vary: 'Origin',
     };
@@ -29,54 +325,314 @@ export default {
 
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
     if (!permitidas.includes(origem)) return json({ erro: 'origem não permitida' }, 403);
-    if (!env.MP_ACCESS_TOKEN) return json({ erro: 'cobrança não configurada' }, 503);
 
-    const url = new URL(req.url);
-    const auth = { Authorization: `Bearer ${env.MP_ACCESS_TOKEN}` };
+    const bearer = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+    const rota = (metodo, caminho) => req.method === metodo && url.pathname === caminho;
 
     try {
+      // ---------- divulgadores ----------
+      if (url.pathname.startsWith('/parceiro/') || url.pathname.startsWith('/admin/') || url.pathname === '/clique') {
+        if (!env.DB) return json({ erro: 'painel não configurado' }, 503);
+
+        if (rota('POST', '/clique')) {
+          const b = await corpo();
+          const cupom = normCupom(b.cupom);
+          if (!cupom || !aparelhoOk(b.aparelho)) return json({ erro: 'dados inválidos' }, 400);
+          if (!(await parceiroAtivo(env, cupom))) return json({ ok: false });
+          await env.DB.prepare('INSERT OR IGNORE INTO cliques (cupom, aparelho, dia) VALUES (?, ?, ?)')
+            .bind(cupom, (await sha256(`${cupom}:${b.aparelho}`)).slice(0, 32), diaBR()).run();
+          return json({ ok: true });
+        }
+
+        if (url.pathname.startsWith('/admin/')) {
+          if (!env.ADMIN_TOKEN || env.ADMIN_TOKEN.length < 16 || !igual(bearer, env.ADMIN_TOKEN)) return json({ erro: 'sem acesso' }, 401);
+
+          if (rota('GET', '/admin/parceiros')) {
+            const lista = (await env.DB.prepare('SELECT cupom, nome, comissao, desconto, ativo, criado FROM parceiros ORDER BY criado').all()).results;
+            const de30 = diaBR(Date.now() - 29 * DIA_MS);
+            for (const p of lista) {
+              p.saldo = await saldo(env, p.cupom);
+              p.cliques30 = (await env.DB.prepare('SELECT COUNT(*) AS n FROM cliques WHERE cupom = ? AND dia >= ?').bind(p.cupom, de30).first()).n;
+            }
+            return json({ parceiros: lista });
+          }
+          if (rota('POST', '/admin/parceiro')) {
+            const b = await corpo();
+            const cupom = normCupom(b.cupom);
+            const nome = String(b.nome || '').trim().slice(0, 60);
+            const comissao = Number(b.comissao);
+            const desconto = b.desconto === '' || b.desconto == null ? 0 : Number(b.desconto);
+            if (!cupom) return json({ erro: 'Cupom: use de 2 a 20 letras ou números, sem espaço.' }, 400);
+            if (!nome) return json({ erro: 'Falta o nome.' }, 400);
+            if (!(comissao >= 0 && comissao <= 100)) return json({ erro: 'Comissão: de 0 a 100 (%).' }, 400);
+            if (!(desconto >= 0 && desconto <= 90)) return json({ erro: 'Desconto do cupom: de 0 a 90 (%).' }, 400);
+            const existe = await env.DB.prepare('SELECT cupom FROM parceiros WHERE cupom = ?').bind(cupom).first();
+            if (!existe && !b.senha) return json({ erro: 'Divulgador novo precisa de senha.' }, 400);
+            if (b.senha && String(b.senha).length < 6) return json({ erro: 'Senha: pelo menos 6 caracteres.' }, 400);
+            const ativo = b.ativo === false || b.ativo === 0 ? 0 : 1;
+            await env.DB.prepare(`INSERT INTO parceiros (cupom, nome, comissao, desconto, ativo, criado) VALUES (?, ?, ?, ?, ?, ?)
+              ON CONFLICT(cupom) DO UPDATE SET nome = excluded.nome, comissao = excluded.comissao, desconto = excluded.desconto, ativo = excluded.ativo`)
+              .bind(cupom, nome, comissao, desconto, ativo, new Date().toISOString()).run();
+            if (b.senha) {
+              const h = await hashSenha(b.senha);
+              await env.DB.prepare('UPDATE parceiros SET senha_hash = ?, senha_sal = ? WHERE cupom = ?').bind(h.hash, h.sal, cupom).run();
+            }
+            return json({ ok: true, cupom });
+          }
+          if (rota('GET', '/admin/planos')) {
+            const de30 = diaBR(Date.now() - 29 * DIA_MS);
+            const soma = async (filtro, ...args) => Object.fromEntries((await env.DB.prepare(`SELECT produto, COUNT(*) AS n, SUM(valor) AS valor, SUM(comissao_valor) AS comissao FROM vendas ${filtro} GROUP BY produto`).bind(...args).all()).results
+              .map((x) => [x.produto, { n: x.n, valor: reais2(x.valor), comissao: reais2(x.comissao) }]));
+            return json({ planos: await catalogo(env), vendas30: await soma('WHERE dia >= ?', de30), vendasTudo: await soma('') });
+          }
+          if (rota('POST', '/admin/plano')) {
+            const b = await corpo();
+            const base = PLANOS_PADRAO.find((p) => p.id === b.id);
+            if (!base) return json({ erro: 'Plano não encontrado.' }, 404);
+            const nome = String(b.nome || '').trim().slice(0, 40);
+            const preco = reais2(b.preco);
+            const video = base.id === 'video';
+            const dias = video ? 0 : Math.round(Number(b.dias));
+            const aparelhos = video ? 0 : Math.round(Number(b.aparelhos));
+            if (!nome) return json({ erro: 'Falta o nome do plano.' }, 400);
+            if (!(preco >= 0.5 && preco <= 5000)) return json({ erro: 'Preço: de R$ 0,50 a R$ 5.000.' }, 400);
+            if (!video && !(dias >= 1 && dias <= 730)) return json({ erro: 'Dias: de 1 a 730.' }, 400);
+            if (!video && !(aparelhos >= 1 && aparelhos <= 20)) return json({ erro: 'Celulares: de 1 a 20.' }, 400);
+            const ativo = SEMPRE_A_VENDA.includes(base.id) || b.ativo === true || b.ativo === 1 ? 1 : 0;
+            await env.DB.prepare(`INSERT INTO planos (id, nome, preco, dias, aparelhos, ativo, atualizado) VALUES (?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(id) DO UPDATE SET nome = excluded.nome, preco = excluded.preco, dias = excluded.dias, aparelhos = excluded.aparelhos, ativo = excluded.ativo, atualizado = excluded.atualizado`)
+              .bind(base.id, nome, preco, dias, aparelhos, ativo, new Date().toISOString()).run();
+            return json({ ok: true, planos: await catalogo(env) });
+          }
+          if (rota('POST', '/admin/repasse')) {
+            const b = await corpo();
+            const cupom = normCupom(b.cupom);
+            const valor = reais2(b.valor);
+            if (!cupom || !(await env.DB.prepare('SELECT cupom FROM parceiros WHERE cupom = ?').bind(cupom).first())) return json({ erro: 'Divulgador não encontrado.' }, 404);
+            if (!(valor > 0)) return json({ erro: 'Valor inválido.' }, 400);
+            await env.DB.prepare('INSERT INTO repasses (cupom, valor, obs, em) VALUES (?, ?, ?, ?)')
+              .bind(cupom, valor, String(b.obs || '').slice(0, 120), new Date().toISOString()).run();
+            return json({ ok: true, saldo: await saldo(env, cupom) });
+          }
+          // ---------- códigos cortesia (para o dono e amigos) ----------
+          if (rota('POST', '/admin/cortesia')) {
+            if (!env.PASSES) return json({ erro: 'códigos não configurados' }, 503);
+            const b = await corpo();
+            const obs = String(b.obs || '').trim().slice(0, 60);
+            const lim = (v) => (v === null || v === undefined || v === '' ? null : Math.round(Number(v))); // null = sem limite
+            const dias = lim(b.dias);
+            const max = lim(b.aparelhos);
+            const usos = lim(b.videos);
+            if (!obs) return json({ erro: 'Escreva para quem é o código (ex.: "meu celular", "João").' }, 400);
+            if (dias !== null && !(dias >= 1 && dias <= 3650)) return json({ erro: 'Dias: de 1 a 3650, ou "nunca vence".' }, 400);
+            if (max !== null && !(max >= 1 && max <= 50)) return json({ erro: 'Celulares: de 1 a 50, ou "sem limite".' }, 400);
+            if (usos !== null && !(usos >= 1 && usos <= 1000)) return json({ erro: 'Vídeos: de 1 a 1000, ou "à vontade".' }, 400);
+            let codigo = novoCodigo();
+            while (await env.PASSES.get(`passe:${codigo}`)) codigo = novoCodigo();
+            const agora = new Date().toISOString();
+            const passe = {
+              expira: dias === null ? SEM_VENCIMENTO : new Date(Date.now() + dias * DIA_MS).toISOString(),
+              aparelhos: [], max, plano: 'cortesia', cupom: '', pagamento: '', criado: agora,
+              cortesia: true, obs, usos, usados: 0, videos: [],
+            };
+            await env.PASSES.put(`passe:${codigo}`, JSON.stringify(passe));
+            await env.DB.prepare('INSERT INTO cortesias (codigo, obs, criado) VALUES (?, ?, ?)').bind(codigo, obs, agora).run();
+            return json({ ok: true, codigo, ...resumoCortesia(codigo, passe) });
+          }
+          if (rota('GET', '/admin/cortesias')) {
+            if (!env.PASSES) return json({ cortesias: [] });
+            const linhas = (await env.DB.prepare('SELECT codigo, obs, criado FROM cortesias ORDER BY criado DESC LIMIT 300').all()).results;
+            const cortesias = [];
+            for (const l of linhas) {
+              const passe = await env.PASSES.get(`passe:${l.codigo}`, 'json');
+              if (passe) cortesias.push({ codigo: l.codigo, ...resumoCortesia(l.codigo, passe) });
+            }
+            return json({ cortesias });
+          }
+          if (rota('POST', '/admin/cortesia/cancelar')) {
+            const b = await corpo();
+            const codigo = normalizarCodigo(b.codigo);
+            const passe = codigo && env.PASSES ? await env.PASSES.get(`passe:${codigo}`, 'json') : null;
+            if (!passe?.cortesia) return json({ erro: 'Código cortesia não encontrado.' }, 404);
+            passe.cancelado = new Date().toISOString();
+            await env.PASSES.put(`passe:${codigo}`, JSON.stringify(passe));
+            return json({ ok: true, codigo });
+          }
+          if (rota('GET', '/admin/vendas')) {
+            const cupom = normCupom(url.searchParams.get('cupom'));
+            const vendas = (await env.DB.prepare('SELECT pagamento, em, produto, valor, comissao_valor AS comissao, origem FROM vendas WHERE cupom = ? ORDER BY em DESC LIMIT 200').bind(cupom).all()).results;
+            return json({ vendas });
+          }
+          return json({ erro: 'não encontrado' }, 404);
+        }
+
+        // ---------- painel do divulgador ----------
+        if (!env.SESSAO_SEGREDO) return json({ erro: 'painel não configurado' }, 503);
+        if (rota('POST', '/parceiro/entrar')) {
+          const b = await corpo();
+          const cupom = normCupom(b.cupom);
+          const errado = 'Cupom ou senha não conferem.';
+          if (!cupom || !b.senha) return json({ erro: errado }, 401);
+          const chave = `login:${cupom}:${Math.floor(Date.now() / 3_600_000)}`;
+          const erros = Number(await env.PASSES.get(chave)) || 0;
+          if (erros >= MAX_TENTATIVAS) return json({ erro: 'Muitas tentativas erradas. Espere 1 hora e tente de novo.' }, 429);
+          const p = await parceiroAtivo(env, cupom);
+          const ok = p?.senha_hash && igual((await hashSenha(b.senha, p.senha_sal)).hash, p.senha_hash);
+          if (!ok) {
+            await env.PASSES.put(chave, String(erros + 1), { expirationTtl: 3700 });
+            return json({ erro: errado }, 401);
+          }
+          return json({ token: await criarToken(env.SESSAO_SEGREDO, cupom), cupom, nome: p.nome });
+        }
+
+        const cupom = await lerToken(env.SESSAO_SEGREDO, bearer);
+        if (!cupom || !(await parceiroAtivo(env, cupom))) return json({ erro: 'Entre de novo com seu cupom e senha.' }, 401);
+
+        if (rota('GET', '/parceiro/painel')) {
+          const hoje = diaBR();
+          const de = diaOk(url.searchParams.get('de')) ? url.searchParams.get('de') : `${hoje.slice(0, 7)}-01`;
+          const ate = diaOk(url.searchParams.get('ate')) ? url.searchParams.get('ate') : hoje;
+          return json(await painel(env, cupom, de <= ate ? de : ate, ate));
+        }
+        if (rota('POST', '/parceiro/senha')) {
+          const b = await corpo();
+          const p = await parceiroAtivo(env, cupom);
+          if (!igual((await hashSenha(String(b.atual || ''), p.senha_sal)).hash, p.senha_hash)) return json({ erro: 'A senha atual não confere.' }, 400);
+          if (String(b.nova || '').length < 6) return json({ erro: 'A senha nova precisa de pelo menos 6 caracteres.' }, 400);
+          const h = await hashSenha(b.nova);
+          await env.DB.prepare('UPDATE parceiros SET senha_hash = ?, senha_sal = ? WHERE cupom = ?').bind(h.hash, h.sal, cupom).run();
+          return json({ ok: true });
+        }
+        return json({ erro: 'não encontrado' }, 404);
+      }
+
+      // ---------- cobrança ----------
+      if (!env.MP_ACCESS_TOKEN || !env.PASSES) return json({ erro: 'cobrança não configurada' }, 503);
+      const auth = { Authorization: `Bearer ${env.MP_ACCESS_TOKEN}` };
+
+      if (rota('GET', '/planos')) {
+        const pedido = normCupom(url.searchParams.get('cupom'));
+        return json(precos(env, pedido, await parceiroAtivo(env, pedido), await catalogo(env)));
+      }
+
       // cria a cobrança
-      if (req.method === 'POST' && url.pathname === '/pix') {
+      if (rota('POST', '/pix')) {
+        const b = await corpo();
+        const pedido = normCupom(b.cupom);
+        const parceiro = await parceiroAtivo(env, pedido);
+        const p = precos(env, pedido, parceiro, await catalogo(env));
+        // plano fora de venda (ou desconhecido): recusa, para o app não mostrar um preço e cobrar outro
+        const plano = p.planos.find((x) => x.id === (b.produto || 'video'));
+        if (!plano) return json({ erro: 'Este plano não está mais à venda. Escolha outra opção.', foraDeVenda: true }, 409);
+        const produto = plano.id;
+        const valor = plano.preco;
+        // de quem é a venda: cupom válido de divulgador, senão o link aberto nos últimos 30 dias
+        let quem = atribuir(parceiro ? pedido : '', b.ref);
+        if (quem?.origem === 'link' && !(await parceiroAtivo(env, quem.cupom))) quem = null;
         const expira = new Date(Date.now() + VALIDADE_MIN * 60_000);
         const r = await fetch(MP, {
           method: 'POST',
           headers: { ...auth, 'Content-Type': 'application/json', 'X-Idempotency-Key': crypto.randomUUID() },
           body: JSON.stringify({
-            transaction_amount: VALOR,
-            description: DESCRICAO,
+            transaction_amount: valor,
+            description: `${plano.nome} - Contador Strike`,
             payment_method_id: 'pix',
             // o app não pede e-mail de ninguém; o Mercado Pago exige um, então vai o da loja
             payer: { email: env.EMAIL_PAGADOR || 'pix@contadorstrike.app' },
             date_of_expiration: expira.toISOString().replace('Z', '-00:00'),
-            metadata: { app: 'contador-strike', produto: 'video-parcial' },
+            // o Mercado Pago avisa aqui quando o pagamento muda (registra a venda mesmo se o app fechar)
+            ...(url.protocol === 'https:' ? { notification_url: `${url.origin}/mp/aviso` } : {}),
+            metadata: {
+              app: 'contador-strike', produto: metaDe(produto), valor: centavos(valor),
+              // o código vale o que foi pago, mesmo se o dono mudar o plano depois
+              dias: plano.dias, aparelhos: plano.aparelhos,
+              cupom: plano.dias > 0 ? p.cupom || '' : '',
+              parceiro: quem?.cupom || '', origem: quem?.origem || '',
+            },
           }),
         });
-        const p = await r.json();
-        const tx = p?.point_of_interaction?.transaction_data;
+        const pg = await r.json();
+        const tx = pg?.point_of_interaction?.transaction_data;
         if (!r.ok || !tx?.qr_code) {
-          console.log('erro ao criar pix', r.status, JSON.stringify(p).slice(0, 500));
+          console.log('erro ao criar pix', r.status, JSON.stringify(pg).slice(0, 500));
           return json({ erro: 'não foi possível gerar o Pix agora' }, 502);
         }
-        return json({ id: String(p.id), copiaECola: tx.qr_code, qrPng: tx.qr_code_base64, expiraEm: expira.toISOString() });
+        return json({ id: String(pg.id), valor, produto, copiaECola: tx.qr_code, qrPng: tx.qr_code_base64, expiraEm: expira.toISOString() });
       }
 
       // consulta a situação
       const m = url.pathname.match(/^\/pix\/(\d{1,20})$/);
       if (req.method === 'GET' && m) {
-        const r = await fetch(`${MP}/${m[1]}`, { headers: auth });
-        if (!r.ok) return json({ erro: 'cobrança não encontrada' }, 404);
-        const p = await r.json();
-        // só vale um Pix deste produto, deste valor
-        const nosso = p.payment_method_id === 'pix' && Number(p.transaction_amount) === VALOR
-          && p.metadata?.produto === 'video-parcial';
-        if (!nosso) return json({ erro: 'cobrança não encontrada' }, 404);
-        return json({ status: p.status, pago: p.status === 'approved' });
+        const achado = await buscarPagamento(env, m[1]);
+        if (!achado) return json({ erro: 'cobrança não encontrada' }, 404);
+        const { pg, meta, produto } = achado;
+        const pago = pg.status === 'approved';
+        if (pago) await registrarVenda(env, achado);
+        // Pix antigos (antes dos planos) não têm dias no metadata: o pacote era 30 dias, 2 celulares
+        const dias = Number(meta.dias) || (produto === 'pacote' ? DIAS_PACOTE : 0);
+        if (!pago || !(dias > 0)) return json({ status: pg.status, pago, produto });
+
+        // plano com dias pago: um código por pagamento (se já foi gerado, devolve o mesmo)
+        const chavePg = `pg:${pg.id}`;
+        let codigo = await env.PASSES.get(chavePg);
+        let passe = codigo ? await env.PASSES.get(`passe:${codigo}`, 'json') : null;
+        if (!passe) {
+          codigo = novoCodigo();
+          const ap = url.searchParams.get('ap');
+          passe = {
+            expira: new Date(Date.now() + dias * DIA_MS).toISOString(),
+            aparelhos: aparelhoOk(ap) ? [ap] : [], max: Number(meta.aparelhos) || MAX_APARELHOS,
+            plano: produto, cupom: meta.cupom || '', pagamento: String(pg.id),
+            criado: new Date().toISOString(),
+          };
+          await env.PASSES.put(`passe:${codigo}`, JSON.stringify(passe));
+          await env.PASSES.put(chavePg, codigo);
+        }
+        return json({ status: pg.status, pago, produto, codigo, expira: passe.expira, aparelhos: passe.max || MAX_APARELHOS });
+      }
+
+      // ativa um código neste celular (ou só confere se ainda vale)
+      if (rota('POST', '/passe')) {
+        const b = await corpo();
+        const codigo = normalizarCodigo(b.codigo);
+        if (!codigo) return json({ erro: 'Código inválido. Ele tem o formato STRIKE-XXXXXX.' }, 400);
+        if (!aparelhoOk(b.aparelho)) return json({ erro: 'aparelho inválido' }, 400);
+        const passe = await env.PASSES.get(`passe:${codigo}`, 'json');
+        const erro = entrarNoAparelho(passe, b.aparelho);
+        if (erro) return json(erro[1], erro[0]);
+        if (passe.mudou) { delete passe.mudou; await env.PASSES.put(`passe:${codigo}`, JSON.stringify(passe)); }
+        return json(infoPasse(codigo, passe));
+      }
+
+      // gasta 1 vídeo de um código com limite (o mesmo vídeo liberado de novo não gasta)
+      if (rota('POST', '/passe/usar')) {
+        const b = await corpo();
+        const codigo = normalizarCodigo(b.codigo);
+        const video = String(b.video || '');
+        if (!codigo) return json({ erro: 'Código inválido. Ele tem o formato STRIKE-XXXXXX.' }, 400);
+        if (!aparelhoOk(b.aparelho) || !/^[\w-]{6,64}$/.test(video)) return json({ erro: 'dados inválidos' }, 400);
+        const passe = await env.PASSES.get(`passe:${codigo}`, 'json');
+        const erro = entrarNoAparelho(passe, b.aparelho);
+        if (erro) return json(erro[1], erro[0]);
+        delete passe.mudou;
+        if (passe.usos != null) {
+          passe.videos ||= [];
+          if (!passe.videos.includes(video)) {
+            if (restam(passe) <= 0) {
+              return json({ erro: `Este código já liberou os ${passe.usos} ${passe.usos === 1 ? 'vídeo' : 'vídeos'} dele.`, esgotado: true, ...infoPasse(codigo, passe), ativo: false }, 403);
+            }
+            passe.usados = (passe.usados || 0) + 1;
+            passe.videos = [...passe.videos, video].slice(-VIDEOS_LEMBRADOS);
+          }
+        }
+        await env.PASSES.put(`passe:${codigo}`, JSON.stringify(passe));
+        return json({ ok: true, ...infoPasse(codigo, passe) });
       }
 
       return json({ erro: 'não encontrado' }, 404);
     } catch (err) {
       console.log('falha', String(err));
-      return json({ erro: 'falha no servidor de pagamento' }, 500);
+      return json({ erro: 'falha no servidor' }, 500);
     }
   },
 };

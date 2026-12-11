@@ -148,3 +148,16 @@ export function stats(s, now) {
     provisional: elapsed < MIN_ELAPSED_FOR_ESTIMATE,
   };
 }
+
+// Gravação livre da câmera: o trecho de `janela` segundos com mais cantos, dentro de
+// [0, total]. eventos em segundos do vídeo. Empate fica com o primeiro. null se não couber
+// ou se não houver canto nenhum.
+export function melhorJanela(eventos, total, janela, passo = 0.5) {
+  if (!(janela > 0) || total < janela) return null;
+  let m = null;
+  for (let a = 0; a + janela <= total + 0.001; a += passo) {
+    const n = eventos.filter((e) => e >= a && e < a + janela).length;
+    if (!m || n > m.n) m = { ini: a, fim: a + janela, n };
+  }
+  return m && m.n > 0 ? m : null;
+}

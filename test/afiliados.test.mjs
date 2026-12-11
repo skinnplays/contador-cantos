@@ -1,0 +1,476 @@
+// Painel dos divulgadores: fluxo completo no servidor (D1 simulado com node:sqlite, Mercado Pago falso).
+import { test, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import worker, { atribuir, normCupom, precos, comDesconto, montarPlanos, criarToken, lerToken, diaBR } from '../pix-worker/worker.js';
+
+const SCHEMA = fs.readFileSync(new URL('../pix-worker/schema.sql', import.meta.url), 'utf8');
+const ORIGEM = 'https://contadorstrike.app';
+const ADMIN = 'admin-token-de-teste-1234567890';
+
+// D1 mínimo em cima do SQLite do Node
+function d1() {
+  const db = new DatabaseSync(':memory:');
+  db.exec(SCHEMA);
+  const prep = (sql, args = []) => ({
+    bind: (...a) => prep(sql, a),
+    first: async () => db.prepare(sql).get(...args) ?? null,
+    all: async () => ({ results: db.prepare(sql).all(...args) }),
+    run: async () => { const r = db.prepare(sql).run(...args); return { meta: { changes: r.changes } }; },
+  });
+  return { prepare: (sql) => prep(sql), raw: db };
+}
+function kv() {
+  const m = new Map();
+  return {
+    get: async (k, tipo) => { const v = m.get(k); return v == null ? null : tipo === 'json' ? JSON.parse(v) : v; },
+    put: async (k, v) => { m.set(k, v); },
+  };
+}
+
+// Mercado Pago falso: guarda os pagamentos criados; `aprovar(id)` marca como pago
+let pagamentos;
+let fetchOriginal;
+function mpFalso() {
+  pagamentos = new Map();
+  let prox = 1000;
+  fetchOriginal = globalThis.fetch;
+  globalThis.fetch = async (u, op = {}) => {
+    const url = String(u);
+    if (url === 'https://api.mercadopago.com/v1/payments' && op.method === 'POST') {
+      const b = JSON.parse(op.body);
+      const pg = { id: prox++, status: 'pending', payment_method_id: 'pix', transaction_amount: b.transaction_amount, metadata: b.metadata, notification_url: b.notification_url,
+        point_of_interaction: { transaction_data: { qr_code: 'pix-copia-e-cola', qr_code_base64: 'AAAA' } } };
+      pagamentos.set(String(pg.id), pg);
+      return Response.json(pg, { status: 201 });
+    }
+    const m = url.match(/payments\/(\d+)$/);
+    if (m) return pagamentos.has(m[1]) ? Response.json(pagamentos.get(m[1])) : Response.json({}, { status: 404 });
+    throw new Error(`fetch inesperado: ${url}`);
+  };
+}
+const aprovar = (id) => Object.assign(pagamentos.get(String(id)), { status: 'approved', date_approved: new Date().toISOString() });
+
+let env;
+beforeEach(() => {
+  mpFalso();
+  env = { MP_ACCESS_TOKEN: 'x', PASSES: kv(), DB: d1(), ADMIN_TOKEN: ADMIN, SESSAO_SEGREDO: 'segredo-de-teste', ORIGENS: ORIGEM, PRECO_VIDEO: '1', PRECO_PACOTE: '19.90' };
+});
+afterEach(() => { globalThis.fetch = fetchOriginal; });
+
+async function chamar(metodo, caminho, { corpo, token, origem = ORIGEM } = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (origem) headers.Origin = origem;
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const r = await worker.fetch(new Request(`https://pix.test${caminho}`, { method: metodo, headers, body: corpo ? JSON.stringify(corpo) : undefined }), env);
+  const txt = await r.text();
+  let dados = txt;
+  try { dados = JSON.parse(txt); } catch { /* texto */ }
+  return { status: r.status, dados };
+}
+const criarParceiro = (extra = {}) => chamar('POST', '/admin/parceiro', { token: ADMIN, corpo: { cupom: 'arqueiro', nome: 'Arqueiro', comissao: 30, desconto: 25, senha: 'segredo1', ...extra } });
+const entrar = async (senha = 'segredo1') => (await chamar('POST', '/parceiro/entrar', { corpo: { cupom: 'ARQUEIRO', senha } })).dados.token;
+
+// ---------- regras puras ----------
+test('cupom normalizado e inválidos descartados', () => {
+  assert.equal(normCupom(' arqueiro '), 'ARQUEIRO');
+  assert.equal(normCupom('a'), '');
+  assert.equal(normCupom('com espaço'), '');
+  assert.equal(normCupom("x'; drop"), '');
+});
+
+test('atribuição: cupom aplicado vence o link; link vale por 30 dias', () => {
+  const agora = Date.parse('2026-12-04T12:00:00Z');
+  const dia = 86_400_000;
+  assert.deepEqual(atribuir('ARQUEIRO', { cupom: 'OUTRO', em: agora }, agora), { cupom: 'ARQUEIRO', origem: 'cupom' });
+  assert.deepEqual(atribuir('', { cupom: 'outro', em: agora - 29 * dia }, agora), { cupom: 'OUTRO', origem: 'link' });
+  assert.equal(atribuir('', { cupom: 'OUTRO', em: agora - 31 * dia }, agora), null);
+  assert.equal(atribuir('', { cupom: 'OUTRO', em: agora + 5 * dia }, agora), null); // data no futuro: ignora
+  assert.equal(atribuir('', null, agora), null);
+});
+
+test('preço: divulgador sem desconto ainda devolve o cupom (para contar a venda)', () => {
+  const e = { PRECO_VIDEO: '1', PRECO_PACOTE: '19.90' };
+  const sem = precos(e, 'ARQUEIRO', { cupom: 'ARQUEIRO', desconto: 0 });
+  assert.deepEqual([sem.video, sem.pacoteCheio, sem.pacote, sem.cupom], [1, 19.9, 19.9, 'ARQUEIRO']);
+  assert.equal(precos(e, 'ARQUEIRO', { cupom: 'ARQUEIRO', desconto: 25 }).pacote, 14.9);
+});
+
+test('desconto em %: arredonda para baixo de 10 em 10 centavos e não vale no avulso', () => {
+  assert.equal(comDesconto(19.9, 25), 14.9);
+  assert.equal(comDesconto(149.9, 20), 119.9);
+  assert.equal(comDesconto(1, 90), 0.5); // nunca abaixo de R$ 0,50
+  const planos = montarPlanos({ PRECO_VIDEO: '2.90', PRECO_PACOTE: '19.90' }, [{ id: 'pro365', nome: 'Anual', preco: 149.9, dias: 365, aparelhos: 2, ativo: 1 }]);
+  const p = precos({}, 'ARQUEIRO', { cupom: 'ARQUEIRO', desconto: 20 }, planos);
+  assert.deepEqual(p.planos.map((x) => [x.id, x.preco]), [['video', 2.9], ['pacote', 15.9], ['pro365', 119.9]]);
+});
+
+test('planos de fábrica: só avulso e Pro 30 dias à venda; os novos esperam o dono ligar', () => {
+  const p = montarPlanos({ PRECO_VIDEO: '1', PRECO_PACOTE: '19.90' });
+  assert.deepEqual(p.map((x) => x.id), ['video', 'pacote', 'pro180', 'pro365', 'criatorio']);
+  assert.deepEqual(p.filter((x) => x.ativo).map((x) => x.id), ['video', 'pacote']);
+  // o dono não consegue tirar o avulso nem o Pro 30 dias de venda
+  assert.equal(montarPlanos({}, [{ id: 'pacote', nome: 'x', preco: 20, dias: 30, aparelhos: 2, ativo: 0 }])[1].ativo, 1);
+});
+
+test('token: vale 30 dias, não aceita assinatura trocada', async () => {
+  const t = await criarToken('s', 'ARQUEIRO', 0);
+  assert.equal(await lerToken('s', t, 1000), 'ARQUEIRO');
+  assert.equal(await lerToken('outro', t, 1000), null);
+  assert.equal(await lerToken('s', t.replace('ARQUEIRO', 'TROVAO'), 1000), null);
+  assert.equal(await lerToken('s', t, 31 * 86_400_000), null);
+});
+
+// ---------- administrador ----------
+test('admin: sem o token certo não entra', async () => {
+  assert.equal((await chamar('GET', '/admin/parceiros')).status, 401);
+  assert.equal((await chamar('GET', '/admin/parceiros', { token: 'errado' })).status, 401);
+});
+
+test('admin: valida o cadastro e nunca guarda a senha em texto', async () => {
+  assert.equal((await chamar('POST', '/admin/parceiro', { token: ADMIN, corpo: { cupom: 'X Y', nome: 'a', comissao: 10, senha: '123456' } })).status, 400);
+  assert.equal((await criarParceiro({ comissao: 150 })).status, 400);
+  assert.equal((await criarParceiro({ senha: '' })).status, 400); // novo precisa de senha
+  assert.equal((await criarParceiro()).status, 200);
+  const linha = env.DB.raw.prepare('SELECT * FROM parceiros').get();
+  assert.equal(linha.cupom, 'ARQUEIRO');
+  assert.ok(!JSON.stringify(linha).includes('segredo1'));
+  // editar sem mandar senha mantém a senha
+  assert.equal((await criarParceiro({ senha: undefined, comissao: 25 })).status, 200);
+  assert.ok(await entrar());
+});
+
+// ---------- login do divulgador ----------
+test('login: senha errada recusa e bloqueia depois de 8 erros na hora', async () => {
+  await criarParceiro();
+  for (let i = 0; i < 8; i++) assert.equal((await chamar('POST', '/parceiro/entrar', { corpo: { cupom: 'ARQUEIRO', senha: 'errada' } })).status, 401);
+  assert.equal((await chamar('POST', '/parceiro/entrar', { corpo: { cupom: 'ARQUEIRO', senha: 'segredo1' } })).status, 429);
+});
+
+test('login: divulgador desativado não entra e token antigo para de valer', async () => {
+  await criarParceiro();
+  const token = await entrar();
+  assert.equal((await chamar('GET', '/parceiro/painel', { token })).status, 200);
+  await criarParceiro({ senha: undefined, ativo: false });
+  assert.equal((await chamar('GET', '/parceiro/painel', { token })).status, 401);
+  assert.equal((await chamar('POST', '/parceiro/entrar', { corpo: { cupom: 'ARQUEIRO', senha: 'segredo1' } })).status, 401);
+});
+
+test('troca de senha pede a atual', async () => {
+  await criarParceiro();
+  const token = await entrar();
+  assert.equal((await chamar('POST', '/parceiro/senha', { token, corpo: { atual: 'xx', nova: 'novasenha' } })).status, 400);
+  assert.equal((await chamar('POST', '/parceiro/senha', { token, corpo: { atual: 'segredo1', nova: 'novasenha' } })).status, 200);
+  assert.ok(await entrar('novasenha'));
+});
+
+// ---------- cliques ----------
+test('clique: conta 1 por celular por dia, só para divulgador ativo', async () => {
+  await criarParceiro();
+  for (let i = 0; i < 3; i++) await chamar('POST', '/clique', { corpo: { cupom: 'arqueiro', aparelho: 'aparelho-aaaa-1' } });
+  await chamar('POST', '/clique', { corpo: { cupom: 'ARQUEIRO', aparelho: 'aparelho-bbbb-2' } });
+  assert.deepEqual((await chamar('POST', '/clique', { corpo: { cupom: 'NINGUEM', aparelho: 'aparelho-cccc-3' } })).dados, { ok: false });
+  assert.equal((await chamar('POST', '/clique', { corpo: { cupom: 'ARQUEIRO', aparelho: 'x' } })).status, 400);
+  assert.equal(env.DB.raw.prepare('SELECT COUNT(*) AS n FROM cliques').get().n, 2);
+  // o código do celular não fica guardado como veio
+  assert.ok(!env.DB.raw.prepare('SELECT aparelho FROM cliques').all().some((r) => r.aparelho.includes('aparelho')));
+});
+
+test('clique de outro site é recusado', async () => {
+  await criarParceiro();
+  assert.equal((await chamar('POST', '/clique', { origem: 'https://malicioso.example', corpo: { cupom: 'ARQUEIRO', aparelho: 'aparelho-aaaa-1' } })).status, 403);
+});
+
+// ---------- vendas ----------
+test('venda com cupom: desconto, comissão de 30% e registro uma vez só', async () => {
+  await criarParceiro();
+  const pix = (await chamar('POST', '/pix', { corpo: { produto: 'pacote', cupom: 'arqueiro' } })).dados;
+  assert.equal(pix.valor, 14.9);
+  const pg = pagamentos.get(pix.id);
+  assert.equal(pg.metadata.parceiro, 'ARQUEIRO');
+  assert.equal(pg.metadata.origem, 'cupom');
+  assert.equal(pg.notification_url, 'https://pix.test/mp/aviso');
+  // ainda não pago: nada registrado
+  await chamar('GET', `/pix/${pix.id}`);
+  assert.equal(env.DB.raw.prepare('SELECT COUNT(*) AS n FROM vendas').get().n, 0);
+  aprovar(pix.id);
+  const st = (await chamar('GET', `/pix/${pix.id}`)).dados;
+  assert.equal(st.pago, true);
+  assert.match(st.codigo, /^STRIKE-/);
+  // o app consulta de novo e o Mercado Pago também avisa: continua 1 venda
+  await chamar('GET', `/pix/${pix.id}`);
+  await chamar('POST', '/mp/aviso', { origem: null, corpo: { type: 'payment', data: { id: pix.id } } });
+  const v = env.DB.raw.prepare('SELECT * FROM vendas').all();
+  assert.equal(v.length, 1);
+  assert.equal(v[0].valor, 14.9);
+  assert.equal(v[0].comissao_valor, 4.47);
+  assert.equal(v[0].produto, 'pacote');
+});
+
+test('venda pelo link (sem cupom): vídeo avulso conta para quem divulgou', async () => {
+  await criarParceiro();
+  const pix = (await chamar('POST', '/pix', { corpo: { produto: 'video', ref: { cupom: 'ARQUEIRO', em: Date.now() - 86_400_000 } } })).dados;
+  assert.equal(pix.valor, 1);
+  aprovar(pix.id);
+  await chamar('GET', `/pix/${pix.id}`);
+  const v = env.DB.raw.prepare('SELECT * FROM vendas').get();
+  assert.equal(v.origem, 'link');
+  assert.equal(v.comissao_valor, 0.3);
+});
+
+test('link vencido, cupom desconhecido ou sem divulgador: venda entra como direta, sem comissão', async () => {
+  await criarParceiro();
+  for (const corpo of [
+    { produto: 'video', ref: { cupom: 'ARQUEIRO', em: Date.now() - 40 * 86_400_000 } },
+    { produto: 'pacote', cupom: 'NINGUEM' },
+    { produto: 'video' },
+  ]) {
+    const pix = (await chamar('POST', '/pix', { corpo })).dados;
+    aprovar(pix.id);
+    await chamar('GET', `/pix/${pix.id}`);
+  }
+  assert.equal(env.DB.raw.prepare("SELECT COUNT(*) AS n FROM vendas WHERE cupom <> ''").get().n, 0);
+  const diretas = env.DB.raw.prepare("SELECT * FROM vendas WHERE cupom = ''").all();
+  assert.deepEqual(diretas.map((v) => [v.origem, v.comissao_valor]), [['direta', 0], ['direta', 0], ['direta', 0]]);
+});
+
+test('aviso do Mercado Pago registra a venda mesmo se o app fechou', async () => {
+  await criarParceiro();
+  const pix = (await chamar('POST', '/pix', { corpo: { produto: 'pacote', cupom: 'ARQUEIRO' } })).dados;
+  aprovar(pix.id);
+  const r = await chamar('POST', `/mp/aviso?type=payment&data.id=${pix.id}`, { origem: null, corpo: {} });
+  assert.equal(r.status, 200);
+  assert.equal(env.DB.raw.prepare('SELECT COUNT(*) AS n FROM vendas').get().n, 1);
+});
+
+test('aviso falso (pagamento que não é nosso ou não existe) não registra nada', async () => {
+  await criarParceiro();
+  pagamentos.set('77', { id: 77, status: 'approved', payment_method_id: 'pix', transaction_amount: 100, metadata: { app: 'outro', parceiro: 'ARQUEIRO' } });
+  await chamar('POST', '/mp/aviso', { origem: null, corpo: { type: 'payment', data: { id: '77' } } });
+  await chamar('POST', '/mp/aviso', { origem: null, corpo: { type: 'payment', data: { id: '999' } } });
+  assert.equal(env.DB.raw.prepare('SELECT COUNT(*) AS n FROM vendas').get().n, 0);
+});
+
+test('comissão fica a do dia da venda, mesmo se mudar depois', async () => {
+  await criarParceiro();
+  const pix = (await chamar('POST', '/pix', { corpo: { produto: 'pacote', cupom: 'ARQUEIRO' } })).dados;
+  aprovar(pix.id);
+  await chamar('GET', `/pix/${pix.id}`);
+  await criarParceiro({ senha: undefined, comissao: 50 });
+  assert.equal(env.DB.raw.prepare('SELECT comissao_valor FROM vendas').get().comissao_valor, 4.47);
+});
+
+// ---------- painel e repasses ----------
+test('painel: cliques, vendas, ganho, repasse e a receber', async () => {
+  await criarParceiro();
+  await chamar('POST', '/clique', { corpo: { cupom: 'ARQUEIRO', aparelho: 'aparelho-aaaa-1' } });
+  await chamar('POST', '/clique', { corpo: { cupom: 'ARQUEIRO', aparelho: 'aparelho-bbbb-2' } });
+  for (const corpo of [{ produto: 'pacote', cupom: 'ARQUEIRO' }, { produto: 'pacote', cupom: 'ARQUEIRO' }, { produto: 'video', cupom: 'ARQUEIRO' }]) {
+    const pix = (await chamar('POST', '/pix', { corpo })).dados;
+    aprovar(pix.id);
+    await chamar('GET', `/pix/${pix.id}`);
+  }
+  assert.equal((await chamar('POST', '/admin/repasse', { token: ADMIN, corpo: { cupom: 'ARQUEIRO', valor: 5, obs: 'Pix dia 04' } })).status, 200);
+  const token = await entrar();
+  const p = (await chamar('GET', '/parceiro/painel', { token })).dados;
+  assert.equal(p.cliques, 2);
+  assert.equal(p.vendas, 3);
+  assert.equal(p.valor, 30.8);
+  assert.equal(p.ganho, 9.24);
+  assert.deepEqual(p.porProduto, { pacote: { n: 2, valor: 29.8 }, video: { n: 1, valor: 1 } });
+  assert.deepEqual(p.saldo, { ganho: 9.24, repassado: 5, aReceber: 4.24, vendas: 3, valor: 30.8 });
+  assert.equal(p.ultimas.length, 3);
+  assert.equal(p.repasses[0].obs, 'Pix dia 04');
+  const hoje = p.porDia.find((d) => d.dia === diaBR());
+  assert.deepEqual([hoje.cliques, hoje.vendas], [2, 3]);
+  // o painel nunca mostra quem comprou
+  assert.ok(!JSON.stringify(p).includes('pagamento'));
+});
+
+test('painel: período sem movimento e outro divulgador não vê os números do primeiro', async () => {
+  await criarParceiro();
+  await chamar('POST', '/admin/parceiro', { token: ADMIN, corpo: { cupom: 'TROVAO', nome: 'Trovão', comissao: 20, senha: 'outra123' } });
+  const pix = (await chamar('POST', '/pix', { corpo: { produto: 'pacote', cupom: 'ARQUEIRO' } })).dados;
+  aprovar(pix.id);
+  await chamar('GET', `/pix/${pix.id}`);
+  const tokenT = (await chamar('POST', '/parceiro/entrar', { corpo: { cupom: 'TROVAO', senha: 'outra123' } })).dados.token;
+  const t = (await chamar('GET', '/parceiro/painel', { token: tokenT })).dados;
+  assert.equal(t.vendas, 0);
+  const token = await entrar();
+  const antigo = (await chamar('GET', '/parceiro/painel?de=2020-01-01&ate=2020-01-31', { token })).dados;
+  assert.equal(antigo.vendas, 0);
+  assert.equal(antigo.porDia.length, 31);
+  assert.equal(antigo.saldo.ganho, 4.47); // saldo é de sempre, não do período
+});
+
+test('admin: lista com totais e vendas de um divulgador', async () => {
+  await criarParceiro();
+  const pix = (await chamar('POST', '/pix', { corpo: { produto: 'pacote', cupom: 'ARQUEIRO' } })).dados;
+  aprovar(pix.id);
+  await chamar('GET', `/pix/${pix.id}`);
+  const l = (await chamar('GET', '/admin/parceiros', { token: ADMIN })).dados.parceiros;
+  assert.equal(l[0].saldo.aReceber, 4.47);
+  const v = (await chamar('GET', '/admin/vendas?cupom=ARQUEIRO', { token: ADMIN })).dados.vendas;
+  assert.equal(v[0].pagamento, pix.id);
+});
+
+// ---------- planos (Strike Pro) ----------
+const editarPlano = (corpo) => chamar('POST', '/admin/plano', { token: ADMIN, corpo });
+
+test('planos: só o dono edita, e os valores são conferidos', async () => {
+  assert.equal((await chamar('POST', '/admin/plano', { corpo: { id: 'pro365', nome: 'x', preco: 1 } })).status, 401);
+  assert.equal((await editarPlano({ id: 'inventado', nome: 'x', preco: 10, dias: 30, aparelhos: 2 })).status, 404);
+  assert.equal((await editarPlano({ id: 'pro365', nome: 'Anual', preco: 0, dias: 365, aparelhos: 2 })).status, 400);
+  assert.equal((await editarPlano({ id: 'pro365', nome: 'Anual', preco: 149.9, dias: 0, aparelhos: 2 })).status, 400);
+  assert.equal((await editarPlano({ id: 'pro365', nome: 'Anual', preco: 149.9, dias: 365, aparelhos: 0 })).status, 400);
+  assert.equal((await editarPlano({ id: 'pro365', nome: 'Anual', preco: 139.9, dias: 365, aparelhos: 2, ativo: true })).status, 200);
+  const l = (await chamar('GET', '/admin/planos', { token: ADMIN })).dados.planos;
+  assert.deepEqual(l.find((p) => p.id === 'pro365'), { id: 'pro365', nome: 'Anual', preco: 139.9, dias: 365, aparelhos: 2, ativo: 1 });
+});
+
+test('planos: fora de venda não aparece no app e não pode ser comprado', async () => {
+  const antes = (await chamar('GET', '/planos')).dados;
+  assert.deepEqual(antes.planos.map((p) => p.id), ['video', 'pacote']);
+  // recusa em vez de virar avulso: senão a tela mostraria um preço e o Pix sairia de outro
+  const r = await chamar('POST', '/pix', { corpo: { produto: 'pro365' } });
+  assert.equal(r.status, 409);
+  assert.equal(r.dados.foraDeVenda, true);
+  assert.equal(pagamentos.size, 0); // nenhum Pix criado no Mercado Pago
+  // sem produto continua sendo o avulso (app antigo)
+  const pix = (await chamar('POST', '/pix', { corpo: {} })).dados;
+  assert.equal(pix.produto, 'video');
+  assert.equal(pix.valor, 1);
+});
+
+test('Pix pago do pacote devolve quantos celulares o código aceita', async () => {
+  await editarPlano({ id: 'criatorio', nome: 'Criatório', preco: 49.9, dias: 30, aparelhos: 5, ativo: true });
+  const pix = (await chamar('POST', '/pix', { corpo: { produto: 'criatorio' } })).dados;
+  aprovar(pix.id);
+  assert.equal((await chamar('GET', `/pix/${pix.id}?ap=celular-0001`)).dados.aparelhos, 5);
+  const pac = (await chamar('POST', '/pix', { corpo: { produto: 'pacote' } })).dados;
+  aprovar(pac.id);
+  assert.equal((await chamar('GET', `/pix/${pac.id}`)).dados.aparelhos, 2);
+});
+
+test('planos: Criatório à venda com cupom gera código de 30 dias para 5 celulares', async () => {
+  await criarParceiro();
+  await editarPlano({ id: 'criatorio', nome: 'Criatório', preco: 49.9, dias: 30, aparelhos: 5, ativo: true });
+  const pl = (await chamar('GET', '/planos?cupom=ARQUEIRO')).dados;
+  assert.equal(pl.planos.find((p) => p.id === 'criatorio').preco, 37.4); // 49,90 - 25%
+  const pix = (await chamar('POST', '/pix', { corpo: { produto: 'criatorio', cupom: 'ARQUEIRO' } })).dados;
+  assert.equal(pix.valor, 37.4);
+  assert.equal(pagamentos.get(pix.id).metadata.produto, 'plano-criatorio');
+  // o dono muda o plano depois da compra: o código continua com o que foi pago
+  await editarPlano({ id: 'criatorio', nome: 'Criatório', preco: 59.9, dias: 15, aparelhos: 3, ativo: true });
+  aprovar(pix.id);
+  const st = (await chamar('GET', `/pix/${pix.id}?ap=celular-0001`)).dados;
+  assert.match(st.codigo, /^STRIKE-/);
+  assert.ok(Math.abs(Date.parse(st.expira) - Date.now() - 30 * 86_400_000) < 60_000);
+  for (let i = 2; i <= 5; i++) assert.equal((await chamar('POST', '/passe', { corpo: { codigo: st.codigo, aparelho: `celular-000${i}` } })).status, 200);
+  const sexto = await chamar('POST', '/passe', { corpo: { codigo: st.codigo, aparelho: 'celular-0006' } });
+  assert.equal(sexto.status, 409);
+  assert.match(sexto.dados.erro, /5 celulares/);
+  // a venda entra com o plano certo e a comissão do divulgador
+  const v = env.DB.raw.prepare('SELECT * FROM vendas').get();
+  assert.deepEqual([v.produto, v.valor, v.comissao_valor], ['criatorio', 37.4, 11.22]);
+});
+
+test('planos: admin vê vendas de cada plano, com e sem divulgador', async () => {
+  await criarParceiro();
+  for (const corpo of [{ produto: 'pacote', cupom: 'ARQUEIRO' }, { produto: 'pacote' }, { produto: 'video' }]) {
+    const pix = (await chamar('POST', '/pix', { corpo })).dados;
+    aprovar(pix.id);
+    await chamar('GET', `/pix/${pix.id}`);
+  }
+  const d = (await chamar('GET', '/admin/planos', { token: ADMIN })).dados;
+  assert.deepEqual(d.vendas30.pacote, { n: 2, valor: 34.8, comissao: 4.47 });
+  assert.deepEqual(d.vendasTudo.video, { n: 1, valor: 1, comissao: 0 });
+  // a venda direta não aparece para o divulgador
+  const p = (await chamar('GET', '/parceiro/painel', { token: await entrar() })).dados;
+  assert.equal(p.vendas, 1);
+  assert.deepEqual(p.planos.map((x) => [x.id, x.preco]), [['video', 1], ['pacote', 14.9]]);
+});
+
+test('pacote antigo (Pix criado antes dos planos) continua valendo 30 dias e 2 celulares', async () => {
+  const pix = (await chamar('POST', '/pix', { corpo: { produto: 'pacote' } })).dados;
+  const pg = pagamentos.get(pix.id);
+  delete pg.metadata.dias; delete pg.metadata.aparelhos;
+  aprovar(pix.id);
+  const st = (await chamar('GET', `/pix/${pix.id}?ap=celular-0001`)).dados;
+  assert.ok(Math.abs(Date.parse(st.expira) - Date.now() - 30 * 86_400_000) < 60_000);
+  assert.equal((await chamar('POST', '/passe', { corpo: { codigo: st.codigo, aparelho: 'celular-0002' } })).status, 200);
+  assert.equal((await chamar('POST', '/passe', { corpo: { codigo: st.codigo, aparelho: 'celular-0003' } })).status, 409);
+});
+
+// ---------- códigos cortesia ----------
+const cortesia = (corpo) => chamar('POST', '/admin/cortesia', { corpo, token: ADMIN });
+const usar = (codigo, video, aparelho = 'celular-0001') => chamar('POST', '/passe/usar', { corpo: { codigo, aparelho, video } });
+
+test('cortesia: só o dono gera, e precisa dizer para quem é', async () => {
+  assert.equal((await chamar('POST', '/admin/cortesia', { corpo: { obs: 'eu' } })).status, 401);
+  assert.equal((await cortesia({ obs: '' })).status, 400);
+  assert.equal((await cortesia({ obs: 'João', videos: 0 })).status, 400);
+  assert.equal((await cortesia({ obs: 'João', dias: 5000 })).status, 400);
+  assert.equal((await cortesia({ obs: 'João', aparelhos: 0 })).status, 400);
+});
+
+test('cortesia sem limite (meu celular): nunca vence, quantos celulares e vídeos quiser', async () => {
+  const c = (await cortesia({ obs: 'meu celular', dias: null, aparelhos: null, videos: null })).dados;
+  assert.match(c.codigo, /^STRIKE-[A-Z0-9]{6}$/);
+  assert.equal(c.nuncaVence, true);
+  for (let i = 1; i <= 6; i++) {
+    const r = await chamar('POST', '/passe', { corpo: { codigo: c.codigo, aparelho: `celular-000${i}` } });
+    assert.equal(r.status, 200);
+    assert.deepEqual([r.dados.usos, r.dados.restam], [null, null]);
+  }
+  for (let i = 0; i < 30; i++) assert.equal((await usar(c.codigo, `video-${String(i).padStart(4, '0')}`)).status, 200);
+  // não entra em vendas nem comissão
+  assert.equal(env.DB.raw.prepare('SELECT COUNT(*) AS n FROM vendas').get().n, 0);
+});
+
+test('cortesia com limite de vídeos: conta no servidor, liberar o mesmo vídeo de novo não gasta', async () => {
+  const c = (await cortesia({ obs: 'Amigo Zé', dias: 30, aparelhos: 1, videos: 2 })).dados;
+  assert.equal(c.nuncaVence, false);
+  const ativ = (await chamar('POST', '/passe', { corpo: { codigo: c.codigo, aparelho: 'celular-0001' } })).dados;
+  assert.deepEqual([ativ.usos, ativ.restam], [2, 2]);
+  assert.equal((await usar(c.codigo, 'video-aaaa')).dados.restam, 1);
+  assert.equal((await usar(c.codigo, 'video-aaaa')).dados.restam, 1); // outro trecho / baixar de novo
+  assert.equal((await usar(c.codigo, 'video-bbbb')).dados.restam, 0);
+  const fim = await usar(c.codigo, 'video-cccc');
+  assert.equal(fim.status, 403);
+  assert.equal(fim.dados.esgotado, true);
+  assert.match(fim.dados.erro, /2 vídeos/);
+  // o celular ainda consegue baixar de novo os que já liberou
+  assert.equal((await usar(c.codigo, 'video-bbbb')).status, 200);
+  // só 1 celular
+  assert.equal((await chamar('POST', '/passe', { corpo: { codigo: c.codigo, aparelho: 'celular-0002' } })).status, 409);
+  assert.equal((await usar(c.codigo, 'video-dddd', 'celular-0002')).status, 409);
+  // o painel mostra o uso
+  const l = (await chamar('GET', '/admin/cortesias', { token: ADMIN })).dados.cortesias;
+  assert.deepEqual(l.map((x) => [x.codigo, x.obs, x.celulares, x.maxCelulares, x.videos, x.usados]), [[c.codigo, 'Amigo Zé', 1, 1, 2, 2]]);
+});
+
+test('cortesia cancelada para de valer (o app apaga o código guardado no próximo acesso)', async () => {
+  const c = (await cortesia({ obs: 'Amigo Tião', videos: 5 })).dados;
+  assert.equal((await chamar('POST', '/passe', { corpo: { codigo: c.codigo, aparelho: 'celular-0001' } })).status, 200);
+  assert.equal((await chamar('POST', '/admin/cortesia/cancelar', { corpo: { codigo: c.codigo }, token: ADMIN })).status, 200);
+  assert.equal((await chamar('POST', '/passe', { corpo: { codigo: c.codigo, aparelho: 'celular-0001' } })).status, 404);
+  assert.equal((await usar(c.codigo, 'video-aaaa')).status, 404);
+  const l = (await chamar('GET', '/admin/cortesias', { token: ADMIN })).dados.cortesias;
+  assert.ok(l[0].cancelado);
+  // código pago não é cancelado por aqui
+  const pix = (await chamar('POST', '/pix', { corpo: { produto: 'pacote' } })).dados;
+  aprovar(pix.id);
+  const pago = (await chamar('GET', `/pix/${pix.id}`)).dados.codigo;
+  assert.equal((await chamar('POST', '/admin/cortesia/cancelar', { corpo: { codigo: pago }, token: ADMIN })).status, 404);
+});
+
+test('código pago (pacote) libera vídeos à vontade pelo /passe/usar', async () => {
+  const pix = (await chamar('POST', '/pix', { corpo: { produto: 'pacote' } })).dados;
+  aprovar(pix.id);
+  const st = (await chamar('GET', `/pix/${pix.id}?ap=celular-0001`)).dados;
+  const r = await usar(st.codigo, 'video-aaaa');
+  assert.equal(r.status, 200);
+  assert.equal(r.dados.restam, null);
+});

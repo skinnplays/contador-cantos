@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <meta http-equiv="Content-Security-Policy" content="object-src 'none'; base-uri 'self'">
+  <meta name="theme-color" content="#0c2a24">
+  <title>Painel do divulgador – Contador Strike</title>
+  <link rel="icon" href="icon-192.png">
+  <style>
+    @font-face { font-family: Anton; src: url('anton-latin.woff2') format('woff2'); font-display: swap; }
+    :root { --bg: #0c2a24; --card: #123a32; --line: #1f5246; --text: #f1f7f5; --muted: #a9c7bf; --brand: #2bb39a; --gold: #f2c14e; --bad: #ff8a80; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.4 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
+    main { max-width: 760px; margin: 0 auto; padding: 18px 16px 60px; }
+    h1 { font: 400 30px/1 Anton, Impact, sans-serif; letter-spacing: .5px; margin: 6px 0 2px; }
+    h1 span { color: var(--gold); }
+    h2 { font-size: 17px; margin: 26px 0 10px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: .6px; }
+    .topo { display: flex; align-items: center; gap: 12px; }
+    .topo img { width: 44px; height: 44px; border-radius: 10px; }
+    .topo .sair { margin-left: auto; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
+    .muted { color: var(--muted); }
+    .small { font-size: 14px; }
+    label { display: block; font-weight: 600; margin: 12px 0 6px; }
+    input { width: 100%; font: inherit; padding: 13px 14px; border-radius: 12px; border: 1px solid var(--line); background: #0a221d; color: var(--text); }
+    input:focus { outline: 2px solid var(--brand); border-color: transparent; }
+    .btn { font: 700 16px system-ui, sans-serif; border: 0; border-radius: 12px; padding: 13px 18px; cursor: pointer; background: var(--brand); color: #062019; }
+    .btn.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); }
+    .btn.gold { background: var(--gold); }
+    .btn:disabled { opacity: .5; }
+    .full { width: 100%; margin-top: 16px; }
+    .erro { color: var(--bad); min-height: 1.4em; margin: 10px 0 0; }
+    .grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+    .num { font: 400 30px/1.1 Anton, Impact, sans-serif; letter-spacing: .5px; margin-top: 4px; }
+    .num.gold { color: var(--gold); }
+    .destaque { border-color: var(--gold); }
+    .link { display: flex; gap: 8px; margin-top: 8px; }
+    .link input { font-size: 14px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+    .chip { font: 600 14px system-ui, sans-serif; padding: 8px 14px; border-radius: 99px; border: 1px solid var(--line); background: transparent; color: var(--text); cursor: pointer; }
+    .chip[aria-pressed="true"] { background: var(--brand); color: #062019; border-color: var(--brand); }
+    .barras { display: flex; align-items: flex-end; gap: 2px; height: 120px; margin-top: 12px; }
+    .barras div { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; gap: 1px; min-width: 2px; }
+    .barras .c { background: #2f6e60; border-radius: 3px 3px 0 0; }
+    .barras .v { background: var(--gold); border-radius: 3px; }
+    .legenda { display: flex; gap: 14px; font-size: 13px; color: var(--muted); margin-top: 8px; }
+    .legenda i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+    ul.lista { list-style: none; padding: 0; margin: 0; }
+    ul.lista li { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 11px 0; border-bottom: 1px solid var(--line); }
+    ul.lista li:last-child { border-bottom: 0; }
+    ul.lista b { font-variant-numeric: tabular-nums; }
+    .tag { font-size: 12px; padding: 2px 8px; border-radius: 99px; background: #0a221d; color: var(--muted); margin-left: 6px; }
+    details summary { cursor: pointer; color: var(--muted); margin-top: 26px; }
+    .vazio { color: var(--muted); padding: 8px 0; }
+  </style>
+</head>
+<body>
+<main>
+  <div class="topo">
+    <img src="icon-192.png" alt="">
+    <div>
+      <h1>CONTADOR <span>STRIKE</span></h1>
+      <div class="muted small">Painel do divulgador</div>
+    </div>
+    <button type="button" id="sair" class="btn ghost sair" hidden>Sair</button>
+  </div>
+
+  <!-- entrar -->
+  <section id="login" class="card" style="margin-top:22px" hidden>
+    <form id="formLogin">
+      <label for="cupom">Seu cupom</label>
+      <input id="cupom" autocapitalize="characters" autocomplete="username" maxlength="20" placeholder="Ex.: ARQUEIRO" required>
+      <label for="senha">Senha</label>
+      <input id="senha" type="password" autocomplete="current-password" required>
+      <button class="btn full" id="entrar">Entrar</button>
+      <p class="erro" id="erroLogin" role="alert"></p>
+    </form>
+    <p class="muted small">Esqueceu a senha? Fale com o Criatório Strike no Instagram <b>@criatoriostrike</b>.</p>
+  </section>
+
+  <!-- painel -->
+  <section id="painel" hidden>
+    <p style="font-size:20px;margin:22px 0 0">Olá, <b id="nome"></b>!</p>
+
+    <h2>Seu dinheiro</h2>
+    <div class="grid">
+      <div class="card destaque"><div class="muted small">A receber</div><div class="num gold" id="aReceber"></div></div>
+      <div class="card"><div class="muted small">Já recebido</div><div class="num" id="repassado"></div></div>
+      <div class="card"><div class="muted small">Ganho desde o início</div><div class="num" id="ganhoTotal"></div></div>
+    </div>
+
+    <h2>Seu link e seu cupom</h2>
+    <div class="card">
+      <div class="muted small">Divulgue este link. Quem abrir já fica com o seu cupom, e as compras dessa pessoa nos próximos <b>30 dias</b> contam para você.</div>
+      <div class="link"><input id="seuLink" readonly><button type="button" class="btn" id="copiar">Copiar</button></div>
+      <button type="button" class="btn gold full" id="whats">Mandar no WhatsApp</button>
+      <p class="small" style="margin:14px 0 0">Cupom <b id="seuCupom"></b> · <span id="seuDesconto"></span> · sua comissão: <b id="suaComissao"></b> de cada venda</p>
+      <ul class="lista small" id="seusPrecos" style="margin-top:10px"></ul>
+    </div>
+
+    <h2>Resultados</h2>
+    <div class="chips" id="periodos">
+      <button type="button" class="chip" data-p="mes">Este mês</button>
+      <button type="button" class="chip" data-p="passado">Mês passado</button>
+      <button type="button" class="chip" data-p="7">7 dias</button>
+      <button type="button" class="chip" data-p="30">30 dias</button>
+      <button type="button" class="chip" data-p="tudo">Tudo</button>
+    </div>
+    <div class="grid" style="margin-top:12px">
+      <div class="card"><div class="muted small">Visitas pelo link</div><div class="num" id="cliques"></div></div>
+      <div class="card"><div class="muted small">Vendas</div><div class="num" id="vendas"></div></div>
+      <div class="card"><div class="muted small">Valor vendido</div><div class="num" id="valor"></div></div>
+      <div class="card"><div class="muted small">Sua comissão</div><div class="num gold" id="ganho"></div></div>
+    </div>
+    <p class="muted small" id="detalhe" style="margin:10px 2px 0"></p>
+
+    <div class="card" style="margin-top:12px">
+      <div class="muted small">Por dia</div>
+      <div class="barras" id="barras"></div>
+      <div class="legenda"><span><i style="background:#2f6e60"></i>visitas</span><span><i style="background:var(--gold)"></i>vendas</span></div>
+    </div>
+
+    <h2>Vendas no período</h2>
+    <div class="card"><ul class="lista" id="ultimas"></ul></div>
+
+    <h2>Pagamentos recebidos</h2>
+    <div class="card"><ul class="lista" id="repasses"></ul></div>
+
+    <details>
+      <summary>Como as contas são feitas</summary>
+      <div class="card small" style="margin-top:10px">
+        <p style="margin-top:0"><b>Visitas:</b> cada celular que abre o seu link conta 1 vez por dia.</p>
+        <p><b>Vendas:</b> contam para você quando a pessoa usa o seu cupom, ou quando abriu o seu link nos últimos 30 dias, mesmo sem cupom. Valem todos os planos: o vídeo avulso e os planos Pro.</p>
+        <p><b>Comissão:</b> é a porcentagem combinada sobre o valor pago, guardada no dia da venda.</p>
+        <p style="margin-bottom:0">Por privacidade, o painel não mostra quem comprou.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Trocar minha senha</summary>
+      <form id="formSenha" class="card" style="margin-top:10px">
+        <label for="senhaAtual">Senha atual</label>
+        <input id="senhaAtual" type="password" autocomplete="current-password" required>
+        <label for="senhaNova">Senha nova (pelo menos 6 caracteres)</label>
+        <input id="senhaNova" type="password" autocomplete="new-password" minlength="6" required>
+        <button class="btn full">Trocar senha</button>
+        <p class="erro" id="erroSenha" role="status"></p>
+      </form>
+    </details>
+  </section>
+</main>
+
+<script>
+(() => {
+  const API = (() => { try { const s = localStorage.getItem('contador-cantos.pix-api'); if (/^(https:\/\/|http:\/\/localhost[:/])/.test(s || '')) return s; } catch {} return 'https://contador-strike-pix.contadorstrike.workers.dev'; })();
+  const TOKEN_KEY = 'contador-cantos.parceiro-token';
+  const SITE = 'https://contadorstrike.app/';
+  const $ = (id) => document.getElementById(id);
+  const reais = (v) => (Number(v) || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const dataHora = (iso) => new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const dataCurta = (iso) => new Date(iso).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  const diaBR = (d) => new Date(d.getTime() - 3 * 3600e3).toISOString().slice(0, 10);
+  let token = '';
+  try { token = localStorage.getItem(TOKEN_KEY) || ''; } catch {}
+  let periodo = 'mes';
+
+  async function api(caminho, opcoes = {}) {
+    const r = await fetch(API + caminho, {
+      method: opcoes.corpo ? 'POST' : 'GET',
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: opcoes.corpo ? JSON.stringify(opcoes.corpo) : undefined,
+    });
+    const d = await r.json().catch(() => ({}));
+    if (r.status === 401 && caminho !== '/parceiro/entrar') { sair(); throw new Error(d.erro || 'Entre de novo.'); }
+    if (!r.ok) throw new Error(d.erro || 'Não foi possível agora. Tente de novo.');
+    return d;
+  }
+
+  function mostrar(logado) {
+    $('login').hidden = logado;
+    $('painel').hidden = !logado;
+    $('sair').hidden = !logado;
+  }
+  function sair() {
+    token = '';
+    try { localStorage.removeItem(TOKEN_KEY); } catch {}
+    mostrar(false);
+  }
+  $('sair').onclick = sair;
+
+  $('formLogin').onsubmit = async (e) => {
+    e.preventDefault();
+    $('erroLogin').textContent = '';
+    $('entrar').disabled = true;
+    try {
+      const d = await api('/parceiro/entrar', { corpo: { cupom: $('cupom').value.trim(), senha: $('senha').value } });
+      token = d.token;
+      try { localStorage.setItem(TOKEN_KEY, token); } catch {}
+      $('senha').value = '';
+      await carregar();
+    } catch (err) {
+      $('erroLogin').textContent = err.message === 'Failed to fetch' ? 'Sem internet agora.' : err.message;
+    } finally { $('entrar').disabled = false; }
+  };
+
+  function intervalo(p) {
+    const hoje = new Date();
+    const h = diaBR(hoje);
+    if (p === 'mes') return [`${h.slice(0, 7)}-01`, h];
+    if (p === 'passado') {
+      const [a, m] = h.split('-').map(Number);
+      const ini = new Date(Date.UTC(m === 1 ? a - 1 : a, (m + 10) % 12, 1));
+      const fim = new Date(Date.UTC(a, m - 1, 0));
+      return [ini.toISOString().slice(0, 10), fim.toISOString().slice(0, 10)];
+    }
+    if (p === 'tudo') return ['2026-01-01', h];
+    return [diaBR(new Date(hoje.getTime() - (Number(p) - 1) * 86400e3)), h];
+  }
+
+  $('periodos').onclick = (e) => {
+    const b = e.target.closest('[data-p]');
+    if (!b) return;
+    periodo = b.dataset.p;
+    carregar();
+  };
+
+  let nomes = {};
+  const nomePlano = (id) => nomes[id] || ({ video: 'Vídeo avulso', pacote: 'Pro 30 dias', pro180: 'Pro Temporada (6 meses)', pro365: 'Pro Anual', criatorio: 'Criatório (5 celulares)' }[id] || id);
+
+  async function carregar() {
+    for (const b of document.querySelectorAll('[data-p]')) b.setAttribute('aria-pressed', String(b.dataset.p === periodo));
+    const [de, ate] = intervalo(periodo);
+    let d;
+    try { d = await api(`/parceiro/painel?de=${de}&ate=${ate}`); } catch (err) { if (token) alert(err.message); return; }
+    mostrar(true);
+    $('nome').textContent = d.nome;
+    $('aReceber').textContent = reais(d.saldo.aReceber);
+    $('repassado').textContent = reais(d.saldo.repassado);
+    $('ganhoTotal').textContent = reais(d.saldo.ganho);
+    const link = `${SITE}?cupom=${encodeURIComponent(d.cupom)}`;
+    $('seuLink').value = link;
+    $('seuCupom').textContent = d.cupom;
+    $('seuDesconto').textContent = d.desconto ? `${String(d.desconto).replace('.', ',')}% de desconto nos planos Pro` : 'sem desconto';
+    nomes = Object.fromEntries((d.planos || []).map((p) => [p.id, p.nome]));
+    // o que quem usa o seu cupom paga em cada plano
+    $('seusPrecos').innerHTML = (d.planos || []).map((p) => `<li><span>${esc(p.nome)}</span>
+      <span>${p.preco < p.cheio ? `<s class="muted">${reais(p.cheio)}</s> ` : ''}<b>${reais(p.preco)}</b> · você ganha ${reais(p.preco * d.comissao / 100)}</span></li>`).join('');
+    $('suaComissao').textContent = `${String(d.comissao).replace('.', ',')}%`;
+    $('cliques').textContent = d.cliques;
+    $('vendas').textContent = d.vendas;
+    $('valor').textContent = reais(d.valor);
+    $('ganho').textContent = reais(d.ganho);
+    const conv = d.cliques ? ` · ${Math.round((d.vendas / d.cliques) * 100)}% das visitas compraram` : '';
+    const partes = Object.entries(d.porProduto).map(([id, x]) => `${x.n} × ${nomePlano(id)}`);
+    $('detalhe').textContent = (partes.length ? partes.join(' · ') : 'Nenhuma venda') + conv;
+    // gráfico por dia
+    const max = Math.max(1, ...d.porDia.map((x) => Math.max(x.cliques, x.vendas)));
+    $('barras').innerHTML = d.porDia.map((x) => `<div title="${x.dia.split('-').reverse().join('/')}: ${x.cliques} visitas, ${x.vendas} vendas">
+      ${x.vendas ? `<span class="v" style="height:${(x.vendas / max) * 100}px"></span>` : ''}
+      <span class="c" style="height:${(x.cliques / max) * 100}px"></span></div>`).join('');
+    $('ultimas').innerHTML = d.ultimas.length ? d.ultimas.map((v) => `<li>
+        <span>${esc(nomePlano(v.produto))}<span class="tag">${v.origem === 'link' ? 'pelo link' : 'cupom'}</span><br><span class="muted small">${dataHora(v.em)}</span></span>
+        <span style="text-align:right"><b>+ ${reais(v.comissao)}</b><br><span class="muted small">venda de ${reais(v.valor)}</span></span></li>`).join('')
+      : '<li class="vazio">Nenhuma venda neste período ainda.</li>';
+    $('repasses').innerHTML = d.repasses.length ? d.repasses.map((r) => `<li>
+        <span>${dataCurta(r.em)}${r.obs ? `<br><span class="muted small">${esc(r.obs)}</span>` : ''}</span><b>${reais(r.valor)}</b></li>`).join('')
+      : '<li class="vazio">Nenhum pagamento registrado ainda.</li>';
+  }
+
+  $('copiar').onclick = async () => {
+    try { await navigator.clipboard.writeText($('seuLink').value); } catch { $('seuLink').select(); document.execCommand('copy'); }
+    $('copiar').textContent = 'Copiado!';
+    setTimeout(() => { $('copiar').textContent = 'Copiar'; }, 1800);
+  };
+  $('whats').onclick = () => {
+    const txt = `Conte os cantos do seu pássaro com o Contador Strike, grátis no celular: ${$('seuLink').value}`;
+    open(`https://wa.me/?text=${encodeURIComponent(txt)}`, '_blank', 'noopener');
+  };
+
+  $('formSenha').onsubmit = async (e) => {
+    e.preventDefault();
+    $('erroSenha').textContent = '';
+    try {
+      await api('/parceiro/senha', { corpo: { atual: $('senhaAtual').value, nova: $('senhaNova').value } });
+      $('senhaAtual').value = $('senhaNova').value = '';
+      $('erroSenha').textContent = '✓ Senha trocada.';
+    } catch (err) { $('erroSenha').textContent = err.message; }
+  };
+
+  if (token) carregar().catch(() => mostrar(false)); else mostrar(false);
+})();
+</script>
+</body>
+</html>

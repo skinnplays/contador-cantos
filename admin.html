@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta http-equiv="Content-Security-Policy" content="object-src 'none'; base-uri 'self'">
+  <title>Painel do dono – Contador Strike</title>
+  <link rel="icon" href="icon-192.png">
+  <style>
+    @font-face { font-family: Anton; src: url('anton-latin.woff2') format('woff2'); font-display: swap; }
+    :root { --bg: #0c2a24; --card: #123a32; --line: #1f5246; --text: #f1f7f5; --muted: #a9c7bf; --brand: #2bb39a; --gold: #f2c14e; --bad: #ff8a80; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
+    main { max-width: 1100px; margin: 0 auto; padding: 18px 16px 60px; }
+    h1 { font: 400 28px/1 Anton, Impact, sans-serif; letter-spacing: .5px; margin: 0; }
+    h1 span { color: var(--gold); }
+    h2 { font-size: 15px; margin: 28px 0 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+    .muted { color: var(--muted); } .small { font-size: 13px; }
+    label { display: block; font-weight: 600; margin: 0 0 5px; font-size: 14px; }
+    input, select { width: 100%; font: inherit; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: #0a221d; color: var(--text); }
+    .btn { font: 700 14px system-ui, sans-serif; border: 0; border-radius: 10px; padding: 10px 14px; cursor: pointer; background: var(--brand); color: #062019; white-space: nowrap; }
+    .btn.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); }
+    .btn.gold { background: var(--gold); color: #062019; } /* sem a cor, o .gold da tabela deixava o texto invisível */
+    .linha { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
+    .linha > div { flex: 1 1 150px; }
+    .erro { color: var(--bad); min-height: 1.3em; margin: 8px 0 0; }
+    .ok { color: var(--brand); }
+    table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+    th { color: var(--muted); font-weight: 600; font-size: 13px; }
+    td.n, th.n { text-align: right; }
+    .gold { color: var(--gold); font-weight: 700; }
+    .inativo { opacity: .5; }
+    .rolar { overflow-x: auto; }
+    .acoes { display: flex; gap: 6px; }
+    #planos input { padding: 7px 9px; }
+    #planos input[type=number] { width: 90px; text-align: right; }
+    #planos input.nome { min-width: 190px; }
+    #planos input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--brand); }
+    input:disabled { opacity: .35; }
+    .marca { display: flex; align-items: center; gap: 6px; font-weight: 400; font-size: 13px; margin: 6px 0 0; color: var(--muted); }
+    .marca input { width: 18px; height: 18px; accent-color: var(--brand); }
+    .tag { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 99px; background: var(--line); color: var(--muted); margin-left: 4px; }
+  </style>
+</head>
+<body>
+<main>
+  <div class="linha" style="align-items:center">
+    <img src="icon-192.png" alt="" style="width:40px;height:40px;border-radius:9px;flex:0 0 auto">
+    <h1 style="flex:1">PAINEL <span>· DONO</span></h1>
+    <button type="button" class="btn ghost" id="sair" hidden style="flex:0 0 auto">Sair</button>
+  </div>
+
+  <section id="login" class="card" style="margin-top:20px;max-width:460px" hidden>
+    <form id="formLogin">
+      <label for="tokenAdmin">Senha de administrador (ADMIN_TOKEN)</label>
+      <input id="tokenAdmin" type="password" autocomplete="current-password" required>
+      <button class="btn" style="margin-top:12px;width:100%">Entrar</button>
+      <p class="erro" id="erroLogin" role="alert"></p>
+    </form>
+  </section>
+
+  <section id="painel" hidden>
+    <h2>Planos (Strike Pro)</h2>
+    <div class="card rolar">
+      <table>
+        <thead><tr>
+          <th>Plano</th><th class="n">Preço (R$)</th><th class="n">Dias</th><th class="n">Celulares</th><th>À venda</th>
+          <th class="n">Vendas 30d</th><th class="n">Vendido 30d</th><th class="n">Vendido total</th><th></th>
+        </tr></thead>
+        <tbody id="planos"></tbody>
+      </table>
+      <p class="erro" id="erroPlanos" role="status"></p>
+      <p class="muted small" style="margin:4px 0 0">O preço vale para as próximas compras; quem já comprou fica com os dias e celulares que pagou.
+        O cupom de cada divulgador dá desconto em todos os planos com dias (o vídeo avulso não tem desconto).
+        Planos com "À venda" desligado não aparecem no app. Hoje todos os planos liberam os <b>vídeos da parcial</b>; o resto do Pro
+        (histórico completo, logo do criatório, sem anúncio, teste de 7 dias) ainda não está no app.</p>
+      <p class="muted small" id="totaisPlanos" style="margin:8px 0 0"></p>
+    </div>
+
+    <h2>Códigos cortesia (grátis)</h2>
+    <form id="formCortesia" class="card">
+      <div class="linha">
+        <div style="flex:2 1 220px"><label for="cObs">Para quem é</label><input id="cObs" maxlength="60" required placeholder="Ex.: meu celular, João do clube"></div>
+        <div><label for="cDias">Vale por (dias)</label><input id="cDias" type="number" min="1" max="3650" value="30">
+          <label class="marca"><input type="checkbox" id="cDiasSem"> nunca vence</label></div>
+        <div><label for="cCel">Celulares</label><input id="cCel" type="number" min="1" max="50" value="1">
+          <label class="marca"><input type="checkbox" id="cCelSem"> sem limite</label></div>
+        <div><label for="cVid">Vídeos</label><input id="cVid" type="number" min="1" max="1000" value="5">
+          <label class="marca"><input type="checkbox" id="cVidSem"> à vontade</label></div>
+        <div style="flex:0 0 auto"><button class="btn gold">Gerar código</button></div>
+      </div>
+      <p class="erro" id="erroCortesia" role="status"></p>
+      <div id="novoCodigo" hidden style="margin-top:6px">
+        <p style="margin:0">Código: <b id="novoCod" class="gold" style="font-size:20px;letter-spacing:1px"></b>
+          <button type="button" class="btn ghost" id="copiarCod">Copiar mensagem para o amigo</button></p>
+        <p class="muted small" id="novoInfo" style="margin:6px 0 0"></p>
+      </div>
+      <p class="muted small" style="margin:10px 0 0">A pessoa digita o código no app em <b>Liberar vídeo → Tenho cupom ou código</b>.
+        Com limite de vídeos, cada vídeo liberado gasta 1 e precisa de internet na hora de liberar (no clube sem sinal, grava e usa "Liberar depois").
+        Liberar de novo o mesmo vídeo não gasta. Sem limite de vídeos, funciona até sem internet. Não entra em vendas nem em comissão.</p>
+      <div class="rolar" style="margin-top:12px"><table>
+        <thead><tr><th>Código</th><th>Para quem</th><th>Vale até</th><th class="n">Celulares</th><th class="n">Vídeos usados</th><th>Situação</th><th></th></tr></thead>
+        <tbody id="cortesias"></tbody>
+      </table></div>
+    </form>
+
+    <h2>Todos os divulgadores</h2>
+    <div class="card rolar">
+      <table>
+        <thead><tr>
+          <th>Cupom</th><th>Nome</th><th class="n">Comissão</th><th class="n">Desconto cupom</th><th class="n">Visitas 30d</th>
+          <th class="n">Vendas</th><th class="n">Vendido</th><th class="n">Comissão total</th><th class="n">Já pago</th><th class="n">A pagar</th><th></th>
+        </tr></thead>
+        <tbody id="tabela"></tbody>
+      </table>
+      <p class="muted small" id="totais" style="margin:12px 0 0"></p>
+    </div>
+
+    <h2 id="tituloForm">Novo divulgador</h2>
+    <form id="formParceiro" class="card">
+      <div class="linha">
+        <div><label for="fCupom">Cupom (é o login)</label><input id="fCupom" maxlength="20" autocapitalize="characters" required placeholder="ARQUEIRO"></div>
+        <div><label for="fNome">Nome</label><input id="fNome" maxlength="60" required></div>
+        <div><label for="fComissao">Comissão (%)</label><input id="fComissao" type="number" min="0" max="100" step="0.5" required value="30"></div>
+        <div><label for="fDesconto">Desconto do cupom (%)</label><input id="fDesconto" type="number" min="0" max="90" step="1" value="25" placeholder="0 = sem desconto"></div>
+      </div>
+      <p class="muted small" id="previa" style="margin:8px 0 0"></p>
+      <div class="linha" style="margin-top:12px">
+        <div><label for="fSenha">Senha do divulgador</label><input id="fSenha" type="text" minlength="6" autocomplete="off" placeholder="mín. 6; vazio = manter a atual"></div>
+        <div><label for="fAtivo">Situação</label><select id="fAtivo"><option value="1">Ativo</option><option value="0">Desativado</option></select></div>
+        <div style="flex:0 0 auto" class="acoes"><button class="btn">Salvar</button><button type="button" class="btn ghost" id="limpar">Limpar</button></div>
+      </div>
+      <p class="erro" id="erroParceiro" role="status"></p>
+      <p class="muted small" id="aviso" style="margin:4px 0 0"></p>
+    </form>
+
+    <section id="detalhe" hidden>
+      <h2 id="tituloDetalhe"></h2>
+      <div class="card">
+        <form id="formRepasse" class="linha">
+          <div><label for="rValor">Registrar pagamento feito (R$)</label><input id="rValor" type="number" min="0.01" step="0.01" required></div>
+          <div><label for="rObs">Observação</label><input id="rObs" maxlength="120" placeholder="Ex.: Pix dia 05/12"></div>
+          <div style="flex:0 0 auto"><button class="btn gold">Registrar</button></div>
+        </form>
+        <p class="erro" id="erroRepasse" role="status"></p>
+        <div class="rolar"><table>
+          <thead><tr><th>Quando</th><th>Produto</th><th>Origem</th><th class="n">Valor</th><th class="n">Comissão</th><th>Pagamento MP</th></tr></thead>
+          <tbody id="vendas"></tbody>
+        </table></div>
+      </div>
+    </section>
+  </section>
+</main>
+
+<script>
+(() => {
+  const API = (() => { try { const s = localStorage.getItem('contador-cantos.pix-api'); if (/^(https:\/\/|http:\/\/localhost[:/])/.test(s || '')) return s; } catch {} return 'https://contador-strike-pix.contadorstrike.workers.dev'; })();
+  const KEY = 'contador-cantos.admin-token';
+  const SITE = 'https://contadorstrike.app/';
+  const $ = (id) => document.getElementById(id);
+  const reais = (v) => (Number(v) || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const dataHora = (iso) => new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' });
+  let token = '';
+  try { token = sessionStorage.getItem(KEY) || ''; } catch {}
+  let lista = [];
+  let planos = [];
+  let aberto = '';
+  const nomePlano = (id) => planos.find((p) => p.id === id)?.nome || id;
+  // igual ao servidor: desconto arredondado para baixo de 10 em 10 centavos
+  const comDesconto = (preco, pct) => Math.max(0.5, Math.floor(Math.round(preco * (100 - pct)) / 10) / 10);
+
+  async function api(caminho, corpo) {
+    const r = await fetch(API + caminho, {
+      method: corpo ? 'POST' : 'GET',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: corpo ? JSON.stringify(corpo) : undefined,
+    });
+    const d = await r.json().catch(() => ({}));
+    if (r.status === 401) { sair(); throw new Error('Senha de administrador errada.'); }
+    if (!r.ok) throw new Error(d.erro || `Erro ${r.status}`);
+    return d;
+  }
+  function mostrar(logado) { $('login').hidden = logado; $('painel').hidden = !logado; $('sair').hidden = !logado; }
+  function sair() { token = ''; try { sessionStorage.removeItem(KEY); } catch {} mostrar(false); }
+  $('sair').onclick = sair;
+
+  $('formLogin').onsubmit = async (e) => {
+    e.preventDefault();
+    token = $('tokenAdmin').value.trim();
+    $('erroLogin').textContent = '';
+    try { await carregar(); try { sessionStorage.setItem(KEY, token); } catch {} $('tokenAdmin').value = ''; }
+    catch (err) { $('erroLogin').textContent = err.message === 'Failed to fetch' ? 'Servidor fora do ar ou sem internet.' : err.message; }
+  };
+
+  async function carregarPlanos() {
+    const d = await api('/admin/planos');
+    planos = d.planos;
+    const fixo = ['video', 'pacote'];
+    let t30 = 0, tTudo = 0;
+    $('planos').innerHTML = planos.map((p) => {
+      const v30 = d.vendas30[p.id] || { n: 0, valor: 0 };
+      const vt = d.vendasTudo[p.id] || { n: 0, valor: 0 };
+      t30 += v30.valor; tTudo += vt.valor;
+      const video = p.id === 'video';
+      return `<tr data-plano="${p.id}" class="${p.ativo ? '' : 'inativo'}">
+        <td><input class="nome" maxlength="40" value="${esc(p.nome)}" aria-label="Nome do plano"></td>
+        <td class="n"><input type="number" class="preco" min="0.5" max="5000" step="0.01" value="${Number(p.preco).toFixed(2)}" aria-label="Preço"></td>
+        <td class="n">${video ? '—' : `<input type="number" class="dias" min="1" max="730" step="1" value="${p.dias}" aria-label="Dias">`}</td>
+        <td class="n">${video ? '—' : `<input type="number" class="aparelhos" min="1" max="20" step="1" value="${p.aparelhos}" aria-label="Celulares">`}</td>
+        <td>${fixo.includes(p.id) ? '<span class="tag">sempre</span>' : `<input type="checkbox" class="ativo" ${p.ativo ? 'checked' : ''} aria-label="À venda">`}</td>
+        <td class="n">${v30.n}</td><td class="n">${reais(v30.valor)}</td><td class="n">${reais(vt.valor)}</td>
+        <td><button class="btn ghost" data-salvar-plano="${p.id}">Salvar</button></td></tr>`;
+    }).join('');
+    $('totaisPlanos').textContent = `Vendido nos últimos 30 dias: ${reais(t30)} · desde o início: ${reais(tTudo)} (antes da taxa do Pix e das comissões)`;
+    previa();
+  }
+  $('planos').onclick = async (e) => {
+    const b = e.target.closest('[data-salvar-plano]');
+    if (!b) return;
+    const tr = b.closest('tr');
+    const val = (c) => tr.querySelector(c)?.value;
+    $('erroPlanos').textContent = '';
+    try {
+      await api('/admin/plano', {
+        id: b.dataset.salvarPlano, nome: val('.nome').trim(), preco: Number(val('.preco')),
+        dias: Number(val('.dias') || 0), aparelhos: Number(val('.aparelhos') || 0),
+        ativo: tr.querySelector('.ativo') ? tr.querySelector('.ativo').checked : true,
+      });
+      await carregarPlanos();
+      $('erroPlanos').innerHTML = `<span class="ok">✓ ${esc(nomePlano(b.dataset.salvarPlano))} salvo.</span>`;
+    } catch (err) { $('erroPlanos').textContent = err.message; }
+  };
+
+  // mostra quanto cada plano sai com o desconto digitado
+  function previa() {
+    const pct = Number($('fDesconto').value) || 0;
+    const comDias = planos.filter((p) => p.ativo && p.dias > 0);
+    $('previa').textContent = !comDias.length ? '' : pct > 0
+      ? 'Com o cupom: ' + comDias.map((p) => `${p.nome} ${reais(comDesconto(p.preco, pct))}`).join(' · ')
+      : 'Sem desconto: o cupom só serve para contar as vendas do divulgador.';
+  }
+  $('fDesconto').oninput = previa;
+
+  // ---------- códigos cortesia ----------
+  const dia = (iso) => new Date(iso).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  for (const [cx, campo] of [['cDiasSem', 'cDias'], ['cCelSem', 'cCel'], ['cVidSem', 'cVid']]) {
+    $(cx).onchange = () => { $(campo).disabled = $(cx).checked; };
+  }
+  const mensagemAmigo = (c) => [
+    `Seu código do Contador Strike: ${c.codigo}`,
+    c.videos == null ? 'Libera vídeos à vontade' + (c.nuncaVence ? '.' : ` até ${dia(c.expira)}.`)
+      : `Libera ${c.videos} ${c.videos === 1 ? 'vídeo' : 'vídeos'}${c.nuncaVence ? '' : ` até ${dia(c.expira)}`} (precisa de internet na hora de liberar).`,
+    `Abra ${SITE}?camera=1, grave a parcial, toque em Liberar vídeo e depois em "Tenho cupom ou código".`,
+  ].join('\n');
+
+  async function carregarCortesias() {
+    const d = await api('/admin/cortesias');
+    $('cortesias').innerHTML = d.cortesias.length ? d.cortesias.map((c) => {
+      const sit = c.cancelado ? 'cancelado' : c.vencido ? 'vencido' : c.videos != null && c.usados >= c.videos ? 'usou tudo' : 'ativo';
+      return `<tr class="${sit === 'ativo' ? '' : 'inativo'}"><td><b>${esc(c.codigo)}</b></td><td>${esc(c.obs)}</td>
+        <td>${c.nuncaVence ? 'nunca vence' : dia(c.expira)}</td>
+        <td class="n">${c.celulares} de ${c.maxCelulares == null ? '∞' : c.maxCelulares}</td>
+        <td class="n">${c.usados} de ${c.videos == null ? '∞' : c.videos}</td><td>${sit}</td>
+        <td>${c.cancelado ? '' : `<button type="button" class="btn ghost" data-cancelar="${esc(c.codigo)}">Cancelar</button>`}</td></tr>`;
+    }).join('') : '<tr><td colspan="7" class="muted">Nenhum código cortesia ainda.</td></tr>';
+  }
+
+  $('formCortesia').onsubmit = async (e) => {
+    e.preventDefault();
+    $('erroCortesia').textContent = '';
+    const val = (cx, campo) => ($(cx).checked ? null : Number($(campo).value));
+    try {
+      const c = await api('/admin/cortesia', { obs: $('cObs').value.trim(), dias: val('cDiasSem', 'cDias'), aparelhos: val('cCelSem', 'cCel'), videos: val('cVidSem', 'cVid') });
+      $('novoCodigo').hidden = false;
+      $('novoCod').textContent = c.codigo;
+      $('novoInfo').textContent = mensagemAmigo(c).split('\n').slice(1, 2).join('');
+      $('copiarCod').textContent = 'Copiar mensagem para o amigo';
+      $('copiarCod').onclick = async () => {
+        try { await navigator.clipboard.writeText(mensagemAmigo(c)); $('copiarCod').textContent = '✓ Copiada! Cole no WhatsApp'; }
+        catch { prompt('Copie a mensagem:', mensagemAmigo(c)); }
+      };
+      $('cObs').value = '';
+      await carregarCortesias();
+    } catch (err) { $('erroCortesia').textContent = err.message; }
+  };
+  $('cortesias').onclick = async (e) => {
+    const b = e.target.closest('[data-cancelar]');
+    if (!b || !confirm(`Cancelar o código ${b.dataset.cancelar}? Ele para de liberar vídeos na próxima vez que o celular abrir o app com internet.`)) return;
+    try { await api('/admin/cortesia/cancelar', { codigo: b.dataset.cancelar }); await carregarCortesias(); }
+    catch (err) { $('erroCortesia').textContent = err.message; }
+  };
+
+  async function carregar() {
+    await carregarPlanos();
+    await carregarCortesias();
+    const d = await api('/admin/parceiros');
+    lista = d.parceiros;
+    mostrar(true);
+    let tv = 0, tc = 0, tp = 0;
+    $('tabela').innerHTML = lista.length ? lista.map((p) => {
+      tv += p.saldo.valor; tc += p.saldo.ganho; tp += p.saldo.aReceber;
+      return `<tr class="${p.ativo ? '' : 'inativo'}">
+        <td><b>${esc(p.cupom)}</b></td><td>${esc(p.nome)}${p.ativo ? '' : ' <span class="muted small">(desativado)</span>'}</td>
+        <td class="n">${p.comissao}%</td><td class="n">${p.desconto ? `${p.desconto}%` : '—'}</td><td class="n">${p.cliques30}</td>
+        <td class="n">${p.saldo.vendas}</td><td class="n">${reais(p.saldo.valor)}</td><td class="n">${reais(p.saldo.ganho)}</td>
+        <td class="n">${reais(p.saldo.repassado)}</td><td class="n gold">${reais(p.saldo.aReceber)}</td>
+        <td><div class="acoes"><button class="btn ghost" data-editar="${esc(p.cupom)}">Editar</button><button class="btn ghost" data-ver="${esc(p.cupom)}">Vendas e pagar</button></div></td></tr>`;
+    }).join('') : '<tr><td colspan="11" class="muted">Nenhum divulgador ainda. Cadastre o primeiro abaixo.</td></tr>';
+    $('totais').textContent = lista.length ? `Total vendido por divulgadores: ${reais(tv)} · comissões: ${reais(tc)} · falta pagar: ${reais(tp)}` : '';
+    if (aberto) await verVendas(aberto);
+  }
+
+  $('tabela').onclick = (e) => {
+    const ed = e.target.closest('[data-editar]');
+    const ver = e.target.closest('[data-ver]');
+    if (ed) {
+      const p = lista.find((x) => x.cupom === ed.dataset.editar);
+      $('fCupom').value = p.cupom; $('fCupom').readOnly = true;
+      $('fNome').value = p.nome; $('fComissao').value = p.comissao; $('fDesconto').value = p.desconto || 0; previa();
+      $('fSenha').value = ''; $('fAtivo').value = p.ativo ? '1' : '0';
+      $('tituloForm').textContent = `Editar ${p.cupom}`;
+      $('formParceiro').scrollIntoView({ behavior: 'smooth' });
+    }
+    if (ver) verVendas(ver.dataset.ver);
+  };
+  $('limpar').onclick = () => {
+    $('formParceiro').reset(); $('fCupom').readOnly = false;
+    $('tituloForm').textContent = 'Novo divulgador'; $('erroParceiro').textContent = ''; $('aviso').textContent = '';
+    setTimeout(previa);
+  };
+
+  $('formParceiro').onsubmit = async (e) => {
+    e.preventDefault();
+    $('erroParceiro').textContent = '';
+    const cupom = $('fCupom').value.trim().toUpperCase();
+    const senha = $('fSenha').value.trim();
+    try {
+      await api('/admin/parceiro', {
+        cupom, nome: $('fNome').value.trim(), comissao: Number($('fComissao').value),
+        desconto: Number($('fDesconto').value) || 0,
+        ativo: $('fAtivo').value === '1', ...(senha ? { senha } : {}),
+      });
+      $('erroParceiro').innerHTML = '<span class="ok">✓ Salvo.</span>';
+      $('aviso').innerHTML = senha
+        ? `Mande para ${esc($('fNome').value)}: painel <b>${SITE}parceiro.html</b> · cupom <b>${esc(cupom)}</b> · senha <b>${esc(senha)}</b> · link para divulgar <b>${SITE}?cupom=${esc(cupom)}</b>`
+        : '';
+      $('fSenha').value = '';
+      await carregar();
+    } catch (err) { $('erroParceiro').textContent = err.message; }
+  };
+
+  async function verVendas(cupom) {
+    aberto = cupom;
+    const p = lista.find((x) => x.cupom === cupom);
+    const d = await api(`/admin/vendas?cupom=${encodeURIComponent(cupom)}`);
+    $('detalhe').hidden = false;
+    $('tituloDetalhe').textContent = `${cupom} · a pagar ${reais(p?.saldo.aReceber)}`;
+    $('rValor').value = p?.saldo.aReceber > 0 ? p.saldo.aReceber.toFixed(2) : '';
+    $('vendas').innerHTML = d.vendas.length ? d.vendas.map((v) => `<tr><td>${dataHora(v.em)}</td><td>${esc(nomePlano(v.produto))}</td>
+      <td>${v.origem === 'link' ? 'link' : 'cupom'}</td><td class="n">${reais(v.valor)}</td><td class="n">${reais(v.comissao)}</td><td class="small muted">${esc(v.pagamento)}</td></tr>`).join('')
+      : '<tr><td colspan="6" class="muted">Nenhuma venda ainda.</td></tr>';
+  }
+
+  $('formRepasse').onsubmit = async (e) => {
+    e.preventDefault();
+    $('erroRepasse').textContent = '';
+    if (!confirm(`Registrar pagamento de ${reais($('rValor').value)} para ${aberto}?`)) return;
+    try {
+      await api('/admin/repasse', { cupom: aberto, valor: Number($('rValor').value), obs: $('rObs').value.trim() });
+      $('rObs').value = '';
+      $('erroRepasse').innerHTML = '<span class="ok">✓ Pagamento registrado. Já aparece no painel do divulgador.</span>';
+      await carregar();
+    } catch (err) { $('erroRepasse').textContent = err.message; }
+  };
+
+  if (token) carregar().catch(() => mostrar(false)); else mostrar(false);
+})();
+</script>
+</body>
+</html>
