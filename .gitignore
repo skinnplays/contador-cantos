@@ -8,3 +8,6 @@ Thumbs.db
 # servidor da cobrança (Cloudflare)
 .wrangler/
 .dev.vars
+
+# senhas e códigos pessoais (nunca subir)
+*senha*
