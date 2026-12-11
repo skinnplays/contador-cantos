@@ -100,7 +100,7 @@ const VALE_MS = 7 * 86_400_000; // igual ao tempo que o vídeo fica guardado
 
 export function novoPendente(cob, videoId, produto, agora = Date.now()) {
   return {
-    id: String(cob.id), video: videoId, produto,
+    id: String(cob.id), chave: String(cob.chave || ''), video: videoId, produto,
     valor: Number(cob.valor) || 0, copiaECola: cob.copiaECola || '', qrPng: cob.qrPng || '',
     expiraEm: cob.expiraEm || new Date(agora + 30 * 60_000).toISOString(), criado: agora,
   };

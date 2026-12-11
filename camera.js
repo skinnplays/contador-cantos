@@ -1858,11 +1858,11 @@ function cobrarPix(pend = null, aviso = '', loja = false) {
       q.pixCancelar.hidden = e === 'feito';
     };
     // situação do Pix no servidor (null se não deu para saber); no máximo 6 s
-    const consultar = async (id) => {
+    const consultar = async (id, chave = '') => {
       if (falso) return falso.status();
       try {
         return await Promise.race([
-          pedir(`/pix/${encodeURIComponent(id)}?ap=${encodeURIComponent(aparelho())}`),
+          pedir(`/pix/${encodeURIComponent(id)}?ap=${encodeURIComponent(aparelho())}&k=${encodeURIComponent(chave)}`),
           new Promise((r) => { setTimeout(() => r(null), 6000); }),
         ]);
       } catch { return null; }
@@ -1896,7 +1896,7 @@ function cobrarPix(pend = null, aviso = '', loja = false) {
         clearTimeout(timer);
         q.pixCancelar.disabled = true;
         q.pixSt.textContent = 'Conferindo o pagamento…';
-        const r = await consultar(cobAtual.id);
+        const r = await consultar(cobAtual.id, cobAtual.chave);
         q.pixCancelar.disabled = false;
         if (acabou) return;
         if (r?.pago) { confirmar(r, cobAtual.id); return; }
@@ -1983,7 +1983,7 @@ function cobrarPix(pend = null, aviso = '', loja = false) {
       checar = async () => {
         if (acabou || consultando || cobAtual !== cob) return;
         consultando = true;
-        const r = await consultar(cob.id);
+        const r = await consultar(cob.id, cob.chave);
         consultando = false;
         if (acabou || cobAtual !== cob) return;
         const sit = r ? CB.situacaoPendente({ expiraEm: new Date(expira).toISOString() }, r.pago) : null;

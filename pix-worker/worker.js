@@ -6,7 +6,7 @@
 //
 //   GET  /planos?cupom=X     planos à venda e preços (com o desconto do cupom, se valer)
 //   POST /pix                cria um Pix {produto: id do plano, cupom?, ref?:{cupom, em}}
-//   GET  /pix/:id?ap=...     situação; se for plano com dias pago, devolve o código de acesso
+//   GET  /pix/:id?ap=..&k=.. situação (k = chave devolvida ao criar); se for plano com dias pago, devolve o código
 //   POST /passe              ativa/confere um código {codigo, aparelho}
 //   POST /clique             alguém abriu o link de um divulgador {cupom, aparelho}
 //   POST /mp/aviso           aviso do Mercado Pago (pagamento mudou): registra a venda
@@ -286,6 +286,16 @@ export function resumoCortesia(codigo, p) {
   };
 }
 
+/**
+ * Limite de pedidos por IP (Rate Limiting da Cloudflare, bindings LIMITE e LIMITE_LEVE no wrangler.toml):
+ * segura robôs chutando códigos, senhas ou gerando Pix sem parar. Sem o binding (testes), não limita.
+ */
+async function dentroDoLimite(limitador, req, grupo) {
+  if (!limitador) return true;
+  const ip = req.headers.get('CF-Connecting-IP') || 'sem-ip';
+  try { return (await limitador.limit({ key: `${grupo}:${ip}` })).success; } catch { return true; }
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
@@ -325,6 +335,12 @@ export default {
 
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
     if (!permitidas.includes(origem)) return json({ erro: 'origem não permitida' }, 403);
+
+    // consultas (preços, situação do Pix a cada 3 s) têm folga; o resto (gerar Pix, códigos, senhas) é mais justo
+    const consulta = req.method === 'GET' && (url.pathname === '/planos' || /^\/pix\/\d+$/.test(url.pathname));
+    if (!(await dentroDoLimite(consulta ? env.LIMITE_LEVE : env.LIMITE, req, consulta ? 'consulta' : 'acao'))) {
+      return json({ erro: 'Muitas tentativas. Espere um minuto e tente de novo.' }, 429);
+    }
 
     const bearer = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
     const rota = (metodo, caminho) => req.method === metodo && url.pathname === caminho;
@@ -530,6 +546,8 @@ export default {
         let quem = atribuir(parceiro ? pedido : '', b.ref);
         if (quem?.origem === 'link' && !(await parceiroAtivo(env, quem.cupom))) quem = null;
         const expira = new Date(Date.now() + VALIDADE_MIN * 60_000);
+        // chave só do celular que gerou o Pix: sem ela, ninguém consulta este pagamento (nem pega o código)
+        const chave = b64url(crypto.getRandomValues(new Uint8Array(18)));
         const r = await fetch(MP, {
           method: 'POST',
           headers: { ...auth, 'Content-Type': 'application/json', 'X-Idempotency-Key': crypto.randomUUID() },
@@ -548,6 +566,7 @@ export default {
               dias: plano.dias, aparelhos: plano.aparelhos,
               cupom: plano.dias > 0 ? p.cupom || '' : '',
               parceiro: quem?.cupom || '', origem: quem?.origem || '',
+              chave: await sha256(chave),
             },
           }),
         });
@@ -557,7 +576,7 @@ export default {
           console.log('erro ao criar pix', r.status, JSON.stringify(pg).slice(0, 500));
           return json({ erro: 'não foi possível gerar o Pix agora' }, 502);
         }
-        return json({ id: String(pg.id), valor, produto, copiaECola: tx.qr_code, qrPng: tx.qr_code_base64, expiraEm: expira.toISOString() });
+        return json({ id: String(pg.id), chave, valor, produto, copiaECola: tx.qr_code, qrPng: tx.qr_code_base64, expiraEm: expira.toISOString() });
       }
 
       // consulta a situação
@@ -566,6 +585,8 @@ export default {
         const achado = await buscarPagamento(env, m[1]);
         if (!achado) return json({ erro: 'cobrança não encontrada' }, 404);
         const { pg, meta, produto } = achado;
+        // Pix novos exigem a chave de quem gerou (os antigos, de antes dela, seguem sem)
+        if (meta.chave && !igual(await sha256(url.searchParams.get('k') || ''), meta.chave)) return json({ erro: 'cobrança não encontrada' }, 404);
         const pago = pg.status === 'approved';
         if (pago) await registrarVenda(env, achado);
         // Pix antigos (antes dos planos) não têm dias no metadata: o pacote era 30 dias, 2 celulares

@@ -65,7 +65,7 @@ test('Pix pendente: guarda o necessário para retomar e confere depois', () => {
   const agora = Date.parse('2026-12-10T12:00:00Z');
   const cob = { id: 123456, valor: 1, copiaECola: 'pix-cc', qrPng: 'AAAA', expiraEm: '2026-12-10T12:30:00Z' };
   const p = novoPendente(cob, 'video-1', 'video', agora);
-  assert.deepEqual(p, { id: '123456', video: 'video-1', produto: 'video', valor: 1, copiaECola: 'pix-cc', qrPng: 'AAAA', expiraEm: '2026-12-10T12:30:00Z', criado: agora });
+  assert.deepEqual(p, { id: '123456', chave: '', video: 'video-1', produto: 'video', valor: 1, copiaECola: 'pix-cc', qrPng: 'AAAA', expiraEm: '2026-12-10T12:30:00Z', criado: agora });
   // lido de volta do celular
   assert.deepEqual(lerPendente(JSON.stringify(p), agora + 60_000), p);
   // velho demais (o vídeo já foi apagado), quebrado ou sem vídeo: ignora

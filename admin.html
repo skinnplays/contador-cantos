@@ -157,7 +157,11 @@
 
 <script>
 (() => {
-  const API = (() => { try { const s = localStorage.getItem('contador-cantos.pix-api'); if (/^(https:\/\/|http:\/\/localhost[:/])/.test(s || '')) return s; } catch {} return 'https://contador-strike-pix.contadorstrike.workers.dev'; })();
+  // dentro de outro site (moldura), não mostra nada: evita enganar cliques no painel
+  if (window.top !== window.self) { document.body.textContent = ''; return; }
+  // servidor de teste só no PC ou na rede de casa; no site é sempre o oficial (a senha nunca vai para outro lugar)
+  const LOCAL = /^(localhost|127\.|10\.|192\.168\.)/.test(location.hostname);
+  const API = (() => { try { const s = localStorage.getItem('contador-cantos.pix-api'); if (LOCAL && /^(https:\/\/|http:\/\/localhost[:/])/.test(s || '')) return s; } catch {} return 'https://contador-strike-pix.contadorstrike.workers.dev'; })();
   const KEY = 'contador-cantos.admin-token';
   const SITE = 'https://contadorstrike.app/';
   const $ = (id) => document.getElementById(id);
