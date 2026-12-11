@@ -293,7 +293,7 @@ export function resumoCortesia(codigo, p) {
 async function dentroDoLimite(limitador, req, grupo) {
   if (!limitador) return true;
   const ip = req.headers.get('CF-Connecting-IP') || 'sem-ip';
-  try { return (await limitador.limit({ key: `${grupo}:${ip}` })).success; } catch { return true; }
+  try { return (await limitador.limit({ key: `${grupo}:${ip}` })).success; } catch (e) { console.error("limite falhou:", e?.message || e); return true; }
 }
 
 export default {

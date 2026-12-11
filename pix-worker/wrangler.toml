@@ -28,15 +28,13 @@ CUPONS = '{"ARQUEIRO": 14.90}'
 
 # limite de pedidos por IP (contra robôs chutando códigos/senhas ou gerando Pix sem parar)
 # ações: gerar Pix, ativar/gastar código, login, painel
-[[unsafe.bindings]]
+[[ratelimits]]
 name = "LIMITE"
-type = "ratelimit"
 namespace_id = "1001"
 simple = { limit = 30, period = 60 }
 
 # consultas: preços e situação do Pix (o app confere a cada 3 s; vários celulares no Wi-Fi do clube)
-[[unsafe.bindings]]
+[[ratelimits]]
 name = "LIMITE_LEVE"
-type = "ratelimit"
 namespace_id = "1002"
 simple = { limit = 150, period = 60 }
