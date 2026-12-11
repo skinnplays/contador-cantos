@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   hostDeTeste, escolherPixApi, pedidoPixTeste, textoLiberar, textoPreviaGratis, lerPrecos,
-  mensagemCodigo, novoPendente, lerPendente, situacaoPendente, nuncaVence, limitado, passeVale, textoPasse,
+  mensagemCodigo, novoPendente, lerPendente, situacaoPendente, nuncaVence, limitado, passeVale, textoPasse, textoComprar,
 } from '../cobranca.js';
 
 const OFICIAL = 'https://contador-strike-pix.contadorstrike.workers.dev';
@@ -117,4 +117,19 @@ test('pacote pago continua como antes', () => {
 test('botão de liberar com código que conta vídeos', () => {
   assert.equal(textoLiberar(false, 1, 3), '✓ Liberar vídeo · restam 3 no código');
   assert.equal(textoLiberar(false, 1, null), '✓ Salvar vídeo');
+});
+
+test('botão de comprar antes de gravar', () => {
+  assert.equal(textoComprar(19.9), '⭐ Vídeos à vontade por 30 dias · R$ 19,90');
+  assert.equal(textoComprar(undefined), '⭐ Comprar vídeos à vontade');
+});
+
+test('Pix do pacote comprado antes de gravar (sem vídeo) também é retomado', () => {
+  const agora = Date.parse('2026-12-10T12:00:00Z');
+  const p = novoPendente({ id: 99, valor: 19.9, copiaECola: 'cc', expiraEm: '2026-12-10T12:30:00Z' }, null, 'pacote', agora);
+  assert.equal(p.video, null);
+  assert.deepEqual(lerPendente(JSON.stringify(p), agora), p);
+  // sem o campo video (dado quebrado) continua ignorado
+  const { video, ...semVideo } = p;
+  assert.equal(lerPendente(JSON.stringify(semVideo), agora), null);
 });

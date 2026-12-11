@@ -68,6 +68,11 @@ export function textoPreviaGratis(precos) {
   return `Prévia grátis. O vídeo limpo, com o placar, sai por ${reais(v)}${pacote}.`;
 }
 
+/** Botão de comprar na tela da câmera, antes de gravar. */
+export function textoComprar(precoPacote) {
+  return precoPacote > 0 ? `⭐ Vídeos à vontade por 30 dias · ${reais(precoPacote)}` : '⭐ Comprar vídeos à vontade';
+}
+
 /** Preços guardados do último /planos (para mostrar mesmo sem internet). */
 export function lerPrecos(txt) {
   try {
@@ -104,7 +109,8 @@ export function novoPendente(cob, videoId, produto, agora = Date.now()) {
 export function lerPendente(txt, agora = Date.now()) {
   try {
     const p = JSON.parse(txt || 'null');
-    if (!p || !/^[\w-]{1,40}$/.test(String(p.id)) || !p.video) return null;
+    // video: id do vídeo guardado, ou null quando o pacote foi comprado antes de gravar
+    if (!p || !/^[\w-]{1,40}$/.test(String(p.id)) || !(p.video === null || (typeof p.video === 'string' && p.video))) return null;
     if (!(agora - Number(p.criado) < VALE_MS)) return null; // velho demais: o vídeo já sumiu
     return p;
   } catch { return null; }

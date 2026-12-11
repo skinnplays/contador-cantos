@@ -702,7 +702,8 @@ async function avisarVideosGuardados() {
 let pixPendente = false;
 try {
   const p = JSON.parse(localStorage.getItem('contador-cantos.pix-pendente') || 'null');
-  pixPendente = !!p?.video && Date.now() - Number(p.criado) < 7 * 86_400_000;
+  // video null = pacote comprado antes de gravar (o app reabre a tela do Pix para entregar o código)
+  pixPendente = !!p && 'video' in p && Date.now() - Number(p.criado) < 7 * 86_400_000;
 } catch { /* sem armazenamento */ }
 if (camOk) {
   if (pixPendente) abrirCamera();

@@ -213,6 +213,8 @@ function montar() {
       <p class="cam-nome-previa" aria-live="polite"></p>
       <button type="button" class="btn primary cam-pronto">✓ Pronto</button>
       <button type="button" class="btn primary cam-rec">● GRAVAR</button>
+      <p class="cam-loja-info" hidden></p>
+      <button type="button" class="btn ghost cam-loja" hidden></button>
       <button type="button" class="cam-ajustes-btn" aria-expanded="false"></button>
       <div class="cam-ajustes" hidden>
       <div class="cam-logo-row">
@@ -290,7 +292,7 @@ function montar() {
       </div>
       <div class="cam-pix" hidden>
         <div class="cam-pix-planos">
-          <p class="cam-pix-tit">Escolha uma opção:</p>
+          <p class="cam-pix-tit cam-pix-escolha">Escolha uma opção:</p>
           <button type="button" class="btn primary cam-plano cam-plano-pacote"><span>⭐ 30 dias, vídeos à vontade</span><b class="cam-preco-pacote"></b></button>
           <div class="cam-planos-extra"></div>
           <button type="button" class="btn primary cam-plano cam-plano-video"><span>Só este vídeo</span><b class="cam-preco-video"></b></button>
@@ -336,6 +338,7 @@ function montar() {
   const $ = (c) => root.querySelector(c);
   q = {
     canvas: $('.cam-canvas'), stage: $('.cam-stage'), hud: $('.cam-hud'), pvHud: $('.cam-pv-hud'), melhor: $('.cam-melhor'), close: $('.cam-close'), msg: $('.cam-msg'), setup: $('.cam-setup'),
+    loja: $('.cam-loja'), lojaInfo: $('.cam-loja-info'), pixEscolha: $('.cam-pix-escolha'),
     bird: $('.cam-bird'), owner: $('.cam-owner'), nomePrevia: $('.cam-nome-previa'), pronto: $('.cam-pronto'),
     limite: $('.cam-limite'), limiteInfo: $('.cam-limite-info'), parar: $('.cam-parar'), janela: $('.cam-janela'), logo: $('.cam-logo'), logoDel: $('.cam-logo-del'), file: $('.cam-file'),
     qual: $('.cam-qual'), rec: $('.cam-rec'), count: $('.cam-count'), plus: $('.cam-plus'), minus: $('.cam-minus'),
@@ -462,6 +465,7 @@ function montar() {
   ligarGestos();
   ligarTimeline();
   q.videos.addEventListener('click', abrirLista);
+  q.loja.addEventListener('click', () => abrirLoja());
   q.listaVoltar.addEventListener('click', () => mostrar('idle'));
   q.depois.addEventListener('click', guardarParaDepois);
   q.agenda.addEventListener('click', porNaAgenda);
@@ -492,11 +496,14 @@ function mostrar(fase) {
   root.dataset.phase = fase;
   q.setup.hidden = fase !== 'idle';
   q.count.hidden = !(fase === 'contagem' || fase === 'gravando' || fase === 'fim');
-  q.previa.hidden = fase !== 'previa';
+  // 'comprar': a tela do Pix (dentro da prévia) sem vídeo, aberta antes de gravar
+  q.previa.hidden = fase !== 'previa' && fase !== 'comprar';
+  q.previa.classList.toggle('loja', fase === 'comprar');
   q.lista.hidden = fase !== 'lista';
-  q.tools.hidden = fase === 'previa' || fase === 'lista' || !ajuste;
-  q.stage.hidden = fase === 'previa' || fase === 'lista';
-  if (fase === 'idle') contarGuardados();
+  const fora = fase === 'previa' || fase === 'lista' || fase === 'comprar';
+  q.tools.hidden = fora || !ajuste;
+  q.stage.hidden = fora;
+  if (fase === 'idle') { contarGuardados(); atualizarLoja(); }
   q.plus.disabled = q.minus.disabled = fase !== 'gravando';
   q.parar.hidden = fase !== 'gravando';
 }
@@ -1776,7 +1783,7 @@ function pixFalso() {
   for (let i = 0; i < 400; i++) if (Math.random() > 0.5) g.fillRect((i % 20) * 10, Math.floor(i / 20) * 10, 10, 10);
   const expira = () => new Date(Date.now() + 30 * DIA_MS).toISOString();
   let criado = 0;
-  let produto = 'video';
+  let produto = lerPendente()?.produto || 'video'; // reaberto no meio do Pix: lembra o que era
   return {
     planos: (cupom) => {
       const ok = String(cupom || '').toUpperCase() === 'ARQUEIRO';
@@ -1819,11 +1826,14 @@ const usadosFalso = () => { try { return JSON.parse(lerPref('contador-cantos.fak
 // no app do banco, ao voltar o app reabre o vídeo e confere (retomarPendente).
 // `pend`: Pix já gerado para este vídeo (retomada) — pula a escolha e confere na hora.
 // Resolve true quando liberado, false se a pessoa cancelar.
-function cobrarPix(pend = null, aviso = '') {
+// `loja`: aberta antes de gravar (botão de comprar na câmera): só planos com dias, sem vídeo.
+function cobrarPix(pend = null, aviso = '', loja = false) {
   return new Promise((resolve) => {
     const base = pixApi();
     const falso = base === 'fake' ? pixFalso() : null;
-    const semNet = 'Sem internet agora. Toque em Voltar e depois em "Liberar depois": o vídeo fica guardado e você paga quando tiver sinal.';
+    const semNet = loja
+      ? 'Sem internet agora. Para comprar precisa de sinal; para gravar, não.'
+      : 'Sem internet agora. Toque em Voltar e depois em "Liberar depois": o vídeo fica guardado e você paga quando tiver sinal.';
     const pedir = async (caminho, dados) => (await fetch(`${base}${caminho}`, dados
       ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(dados) }
       : undefined)).json();
@@ -1872,6 +1882,7 @@ function cobrarPix(pend = null, aviso = '') {
         q.pixZap.textContent = '📲 Mandar o código para o meu WhatsApp';
         q.pixZap.onclick = () => mandarCodigo(r);
         etapa('feito');
+        q.pixContinuar.textContent = loja ? '● Gravar agora' : 'Continuar';
         q.pixContinuar.onclick = () => sair(true);
       } else {
         q.pixSt.textContent = 'Pagamento confirmado! Preparando o vídeo…';
@@ -2022,9 +2033,10 @@ function cobrarPix(pend = null, aviso = '') {
       }
       api.track('camera-pix-gerado');
       // guarda o vídeo e o Pix antes da pessoa sair para o banco
-      const vid = await protegerVideo();
+      const vid = loja ? null : await protegerVideo();
       if (acabou) return;
-      if (vid) salvarPref(PEND_KEY, JSON.stringify(CB.novoPendente(cob, vid, cob.produto || produto)));
+      // comprado antes de gravar: anota o Pix sem vídeo (ao voltar do banco, entrega o código)
+      if (vid || loja) salvarPref(PEND_KEY, JSON.stringify(CB.novoPendente(cob, vid || null, cob.produto || produto)));
       esperar(cob);
     };
 
@@ -2070,6 +2082,8 @@ function cobrarPix(pend = null, aviso = '') {
     q.temCod.open = false;
     q.precoVideo.textContent = q.precoPacote.textContent = '…';
     q.planosExtra.replaceChildren();
+    q.planoVideo.hidden = loja; // "só este vídeo" não existe antes de gravar
+    q.pixEscolha.textContent = loja ? 'Grave quantas parciais quiser e libere os vídeos com placar, sem marca:' : 'Escolha uma opção:';
     mostrarPix(true);
     if (pend) { esperar(pend, true); return; }
     etapa('planos');
@@ -2133,11 +2147,14 @@ async function atualizarPrecos() {
     const r = await fetch(`${base}/planos?cupom=${encodeURIComponent(lerPref(CUPOM_KEY, ''))}`);
     guardarPrecos(await r.json());
     if (phase === 'previa' && root) atualizarTimeline();
+    if (phase === 'idle') atualizarLoja();
   } catch { /* sem internet: fica o que estava guardado */ }
 }
 
 // Abre o vídeo do Pix que ficou no meio (navegador fechou no banco) e confere o pagamento.
 async function retomarPendente(pend) {
+  // compra feita antes de gravar (sem vídeo): reabre a tela do Pix e entrega o código
+  if (!pend.video) { await abrirLoja(pend); return false; }
   const v = await VS.obter(pend.video).catch(() => null);
   if (!v) { limparPendente(); return false; }
   await abrirSalvo(v.id);
@@ -2151,6 +2168,26 @@ async function retomarPendente(pend) {
     q.pvInfo.textContent = '✓ Pagamento confirmado! Toque no botão abaixo para salvar o vídeo.';
   }
   return true;
+}
+
+// Botão de comprar na tela da câmera (antes de gravar): só os planos com dias.
+async function abrirLoja(pend = null) {
+  if (phase !== 'idle' && !pend) return;
+  api.track(pend ? 'camera-loja-retomada' : 'camera-loja');
+  mostrar('comprar');
+  await cobrarPix(pend, '', true);
+  pago = null; // a compra vale pelo código guardado, não por esta tela
+  mostrar('idle');
+}
+
+// Linha do código e botão de comprar na tela da câmera.
+function atualizarLoja() {
+  if (!root || !q.loja) return;
+  const ativo = passeAtivo();
+  q.lojaInfo.hidden = !cobrando() || !ativo;
+  if (ativo) q.lojaInfo.textContent = CB.textoPasse(lerPasse());
+  q.loja.hidden = !cobrando() || (ativo && !passeLimitado());
+  q.loja.textContent = CB.textoComprar(precosSalvos()?.pacote);
 }
 
 // Libera esta gravação: código sem limite libera direto; código com limite gasta 1 vídeo
@@ -2168,7 +2205,7 @@ async function garantirPagamento(pend = null, tentativa = 0) {
     aviso = r; // acabou ou foi cancelado: segue para o Pix com o aviso
   }
   const p = pend || lerPendente();
-  const ok = await cobrarPix(p && p.video === guardado() ? p : null, aviso);
+  const ok = await cobrarPix(p && p.video && p.video === guardado() ? p : null, aviso);
   if (!ok) { atualizarTimeline(); return false; }
   // acabou de ativar um código com limite: gasta 1 vídeo dele agora
   if (!pago && passeLimitado() && tentativa < 1) return garantirPagamento(null, tentativa + 1);
@@ -2231,6 +2268,7 @@ async function conferirPasse() {
     if (d?.ativo) guardarPasse(d.codigo, d.expira, d);
     else if (r.status === 410) guardarPasse(p.codigo, d.expira || p.expira); // venceu: guarda para avisar
     else if (r.status === 404 || r.status === 409) localStorage.removeItem(PASSE_KEY);
+    if (phase === 'idle') atualizarLoja();
   } catch { /* sem internet: vale o que está guardado */ }
 }
 

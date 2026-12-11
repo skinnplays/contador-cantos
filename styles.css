@@ -753,7 +753,8 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
   position: absolute; z-index: 3; left: 0; right: 0; top: calc(10px + env(safe-area-inset-top));
   margin: 0 12px; max-width: 560px; margin-inline: auto; width: calc(100% - 24px);
 }
-.cam.digitando .cam-ajustes, .cam.digitando .cam-ajustes-btn, .cam.digitando .cam-rec, .cam.digitando .cam-videos { display: none; }
+.cam.digitando .cam-ajustes, .cam.digitando .cam-ajustes-btn, .cam.digitando .cam-rec, .cam.digitando .cam-videos,
+.cam.digitando .cam-loja, .cam.digitando .cam-loja-info { display: none; }
 .cam.digitando .cam-nome-previa { display: block; margin: 0; color: #c9dcd8; font-size: .95rem; line-height: 1.35; overflow-wrap: anywhere; }
 .cam.digitando .cam-nome-previa b { color: #fff; }
 .cam.digitando .cam-pronto { display: block; width: 100%; padding: 12px; font-size: 1.05rem; }
@@ -874,6 +875,12 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
 .cam-pix-anote { margin: 0; color: #c9dcd8; }
 .cam-pix-cod { display: inline-block; margin: 4px 0; font: 700 1.5rem/1.2 ui-monospace, monospace; color: #fff; letter-spacing: .06em; user-select: all; }
 .cam-videos { width: 100%; padding: 10px; font-size: .95rem; }
+/* comprar antes de gravar */
+.cam-loja { width: 100%; padding: 10px; font-size: .95rem; margin-top: 8px; border-color: var(--accent, #f2c14e); color: var(--accent, #f2c14e); }
+.cam-loja-info { margin: 8px 0 0; text-align: center; font-size: .9rem; font-weight: 600; color: var(--brand, #2bb39a); }
+.cam-loja[hidden], .cam-loja-info[hidden], .cam-plano[hidden] { display: none; }
+.cam-previa.loja .cam-pv { display: none; }
+.cam-previa.loja { justify-content: center; }
 .cam-videos[hidden], .cam-depois[hidden], .cam-lembrete[hidden], .cam-lista[hidden] { display: none; }
 .cam-depois { width: 100%; padding: 10px; font-size: .95rem; }
 .cam-lembrete { width: 100%; display: flex; flex-direction: column; align-items: stretch; gap: 8px; text-align: center; }
