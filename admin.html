@@ -75,8 +75,8 @@
       <p class="erro" id="erroPlanos" role="status"></p>
       <p class="muted small" style="margin:4px 0 0">O preço vale para as próximas compras; quem já comprou fica com os dias e celulares que pagou.
         O cupom de cada divulgador dá desconto em todos os planos com dias (o vídeo avulso não tem desconto).
-        Planos com "À venda" desligado não aparecem no app. Hoje todos os planos liberam os <b>vídeos da parcial</b>; o resto do Pro
-        (histórico completo, logo do criatório, sem anúncio, teste de 7 dias) ainda não está no app.</p>
+        Planos com "À venda" desligado não aparecem no app. Todos os planos com dias liberam os <b>vídeos da parcial</b> e o <b>histórico completo</b> de cada ave, salvo na nuvem
+        (no grátis ficam as últimas 5 rodas). Logo do criatório, sem anúncio e teste de 7 dias ainda não estão no app.</p>
       <p class="muted small" id="totaisPlanos" style="margin:8px 0 0"></p>
     </div>
 
@@ -273,7 +273,7 @@
     `Seu código do Contador Strike: ${c.codigo}`,
     c.videos == null ? 'Libera vídeos à vontade' + (c.nuncaVence ? '.' : ` até ${dia(c.expira)}.`)
       : `Libera ${c.videos} ${c.videos === 1 ? 'vídeo' : 'vídeos'}${c.nuncaVence ? '' : ` até ${dia(c.expira)}`} (precisa de internet na hora de liberar).`,
-    `Abra ${SITE}?camera=1, grave a parcial, toque em Liberar vídeo e depois em "Tenho cupom ou código".`,
+    `Abra ${SITE}, grave a parcial, toque em Liberar vídeo e depois em "Tenho cupom ou código".`,
   ].join('\n');
 
   async function carregarCortesias() {

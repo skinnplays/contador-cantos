@@ -1,8 +1,8 @@
 // Busca sempre a versão mais nova na internet. Sem sinal (ou se demorar mais de 4 s),
 // usa a cópia guardada, assim o app funciona offline e as atualizações chegam na hora.
-const CACHE = 'contador-cantos-v77';
+const CACHE = 'contador-cantos-v78';
 const ASSETS = [
-  './', 'index.html', 'styles.css', 'app.js', 'logic.js', 'offers.js', 'share.js', 'tour.js', 'install-art.js', 'history.js', 'count.js', 'camera.js', 'cobranca.js', 'videos-salvos.js', 'vendor/mediabunny.js', 'anton-latin.woff2', 'manifest.webmanifest',
+  './', 'index.html', 'styles.css', 'app.js', 'logic.js', 'offers.js', 'share.js', 'tour.js', 'install-art.js', 'history.js', 'nuvem.js', 'count.js', 'camera.js', 'cobranca.js', 'videos-salvos.js', 'vendor/mediabunny.js', 'anton-latin.woff2', 'manifest.webmanifest',
   'logo-96.png', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png',
 ];
 const TIMEOUT_MS = 4000;
@@ -82,7 +82,7 @@ self.addEventListener('sync', (e) => {
       body: n === 1 ? 'Você tem 1 vídeo da parcial para liberar. Toque para abrir.' : `Você tem ${n} vídeos da parcial para liberar. Toque para abrir.`,
       icon: 'icon-192.png',
       tag: 'videos-pendentes',
-      data: { url: './?camera=1&videos=1' },
+      data: { url: './?videos=1' },
     });
   })());
 });
@@ -90,5 +90,5 @@ self.addEventListener('sync', (e) => {
 self.addEventListener('notificationclick', (e) => {
   if (e.notification.tag !== 'videos-pendentes') return;
   e.notification.close();
-  e.waitUntil(self.clients.openWindow(e.notification.data?.url || './?camera=1&videos=1'));
+  e.waitUntil(self.clients.openWindow(e.notification.data?.url || './?videos=1'));
 });

@@ -48,6 +48,9 @@ export const limitado = (p) => p?.usos != null;
 /** Ainda libera: dentro da validade e, se tiver limite, com vídeo sobrando. */
 export const passeVale = (p, agora = Date.now()) => !!p && Date.parse(p.expira) > agora && !(limitado(p) && !(p.restam > 0));
 
+/** O código libera o histórico completo enquanto estiver na validade (mesmo o de vídeos contados). */
+export const liberaHistorico = (p, agora = Date.now()) => !!p && Date.parse(p.expira) > agora;
+
 /** Linha da prévia para quem tem código válido. */
 export function textoPasse(p, agora = Date.now()) {
   const ate = nuncaVence(p.expira) ? '' : ` até ${dataCurta(p.expira)}`;
@@ -70,7 +73,7 @@ export function textoPreviaGratis(precos) {
 
 /** Botão de comprar na tela da câmera, antes de gravar. */
 export function textoComprar(precoPacote) {
-  return precoPacote > 0 ? `⭐ Vídeos à vontade por 30 dias · ${reais(precoPacote)}` : '⭐ Comprar vídeos à vontade';
+  return precoPacote > 0 ? `⭐ Strike Pro 30 dias · vídeos e histórico · ${reais(precoPacote)}` : '⭐ Comprar o Strike Pro';
 }
 
 /** Preços guardados do último /planos (para mostrar mesmo sem internet). */
@@ -82,15 +85,18 @@ export function lerPrecos(txt) {
 }
 
 /** Mensagem para a pessoa mandar o código do pacote para o próprio WhatsApp. */
-export function mensagemCodigo(codigo, expira, aparelhos = 0, site = 'https://contadorstrike.app/?camera=1') {
+export function mensagemCodigo(codigo, expira, aparelhos = 0, site = 'https://contadorstrike.app') {
   const ate = new Date(expira).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
   const cel = aparelhos > 0 ? ` em até ${aparelhos} ${aparelhos === 1 ? 'celular' : 'celulares'}` : '';
   return [
     `Meu código do Contador Strike: ${codigo}`,
     `Vale até ${ate}${cel}.`,
-    `Para usar em outro celular: abra ${site}, grave, toque em Liberar vídeo e depois em "Tenho cupom ou código".`,
+    `Para usar em outro celular: abra ${site} e toque em "Tenho cupom ou código" (no Liberar vídeo da parcial ou no 📒 histórico, em Salvar na nuvem).`,
   ].join('\n');
 }
+
+/** Servidor oficial da cobrança (Pix e códigos). */
+export const PIX_API = 'https://contador-strike-pix.contadorstrike.workers.dev';
 
 /** WhatsApp do dono para quem tiver problema no pagamento (DDI 55 + DDD 11). */
 export const SUPORTE_ZAP = '5511989406508';

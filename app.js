@@ -1,5 +1,7 @@
 import * as L from './logic.js';
 import * as H from './history.js';
+import * as CB from './cobranca.js';
+import * as N from './nuvem.js';
 import { pickOffer, tierFor, SPECIES } from './offers.js';
 import { renderArt, renderHistoryCard, renderRoundCard, canvasToFile } from './share.js';
 import { ilu } from './install-art.js';
@@ -631,18 +633,12 @@ parcialDlg.addEventListener('close', () => {
   }).catch(() => { /* sem internet: só não conta a visita */ });
 })();
 
-// ---------- parcial com câmera (em teste: só aparece com ?camera=1 no endereço) ----------
-const CAM_TESTE_KEY = 'contador-cantos.camera-teste';
-try {
-  const p = new URLSearchParams(location.search).get('camera');
-  if (p === '1') localStorage.setItem(CAM_TESTE_KEY, '1');
-  if (p === '0') localStorage.removeItem(CAM_TESTE_KEY);
-} catch { /* sem armazenamento */ }
-let camTeste = false;
-try { camTeste = localStorage.getItem(CAM_TESTE_KEY) === '1'; } catch { /* sem armazenamento */ }
-const camOk = camTeste && !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder && HTMLCanvasElement.prototype.captureStream);
+// ---------- parcial com câmera (aparece em todo celular que consegue gravar) ----------
+try { localStorage.removeItem('contador-cantos.camera-teste'); } catch { /* sobra da fase de teste (?camera=1) */ }
+const camOk = !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder && HTMLCanvasElement.prototype.captureStream);
 $('parcialCam').hidden = !camOk;
 let camAberta = false;
+let aoFecharCamera = null; // o que fazer quando a câmera (ou a loja) fechar
 async function abrirCamera(opcoes = {}) {
   if (camAberta) return;
   camAberta = true;
@@ -663,11 +659,19 @@ async function abrirCamera(opcoes = {}) {
       getSpecies: () => currentSpecies(),
       setQuiet: (v) => { camQuiet = v; },
       track,
-      onClose: () => { camAberta = false; avisarVideosGuardados(); },
+      onClose: () => {
+        camAberta = false;
+        avisarVideosGuardados();
+        sincronizarNuvem(); // pode ter comprado ou digitado um código agora
+        const f = aoFecharCamera;
+        aoFecharCamera = null;
+        f?.();
+      },
     }, opcoes);
   } catch {
     camAberta = false;
-    alert('Não foi possível abrir a câmera agora.');
+    aoFecharCamera = null;
+    alert(opcoes.loja ? 'Não foi possível abrir a compra agora. Confira a internet e tente de novo.' : 'Não foi possível abrir a câmera agora.');
   }
 }
 // Vídeos da parcial guardados para liberar depois (gravados sem internet no clube).
@@ -705,6 +709,11 @@ try {
   // video null = pacote comprado antes de gravar (o app reabre a tela do Pix para entregar o código)
   pixPendente = !!p && 'video' in p && Date.now() - Number(p.criado) < 7 * 86_400_000;
 } catch { /* sem armazenamento */ }
+function pixPendenteSemVideo() {
+  try { return !JSON.parse(localStorage.getItem('contador-cantos.pix-pendente') || 'null')?.video; } catch { return false; }
+}
+// compra do Pro começada pelo histórico num celular sem câmera compatível: retoma só a loja
+if (!camOk && pixPendente && pixPendenteSemVideo()) abrirCamera({ loja: true });
 if (camOk) {
   if (pixPendente) abrirCamera();
   // link do lembrete da agenda / notificação: abre direto a lista
@@ -844,10 +853,114 @@ function render() {
 
 // ---------- histórico do pássaro (só neste celular) ----------
 var hist = (() => { try { return H.parseHistory(localStorage.getItem(H.HISTORY_KEY)); } catch { return H.emptyHistory(); } })();
-function saveHist() {
+
+// Strike Pro: o mesmo código da câmera libera o histórico completo de todas as aves
+const PASSE_KEY = 'contador-cantos.passe';
+const lerPasse = () => { try { return JSON.parse(localStorage.getItem(PASSE_KEY) || 'null'); } catch { return null; } };
+const proHistorico = () => CB.liberaHistorico(lerPasse());
+// carência: calculada uma vez, quando esta versão abre pela primeira vez
+var carencia = (() => {
+  try {
+    const salva = H.lerCarencia(localStorage.getItem(H.CARENCIA_KEY));
+    if (salva) return salva;
+    const nova = H.iniciarCarencia(hist, Date.now());
+    localStorage.setItem(H.CARENCIA_KEY, JSON.stringify(nova));
+    return nova;
+  } catch { return null; }
+})();
+const lerAparelho = () => { try { return localStorage.getItem('contador-cantos.aparelho') || ''; } catch { return ''; } };
+const baseApi = () => { try { return CB.escolherPixApi(location.hostname, localStorage.getItem('contador-cantos.pix-api') || '', CB.PIX_API); } catch { return ''; } };
+const guardarPasseDe = (p, d) => localStorage.setItem(PASSE_KEY, JSON.stringify({ ...p, expira: d.expira, usos: d.usos ?? null, restam: d.restam ?? null }));
+// confere em silêncio, com internet, se o código ainda vale (cancelado por estorno some daqui); depois sincroniza a nuvem
+(async () => {
+  const p = lerPasse();
+  const ap = lerAparelho();
+  const base = baseApi();
+  if (!p?.codigo || !ap || !base || base === 'fake' || !navigator.onLine) return;
+  try {
+    const r = await fetch(`${base}/passe`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ codigo: p.codigo, aparelho: ap }) });
+    if (r.status === 404 || r.status === 409) localStorage.removeItem(PASSE_KEY);
+    else if (r.ok) { const d = await r.json(); if (d?.ativo && d.expira) guardarPasseDe(p, d); }
+  } catch { /* sem internet: vale o que está guardado */ }
+  sincronizarNuvem();
+})();
+
+// ---------- histórico na nuvem (Strike Pro) ----------
+// Com o código válido, cada roda salva (ou apagada) vai para a nuvem; em outro celular, entrando com o
+// mesmo código, o histórico volta. Sem internet, fica para a próxima vez que o app abrir ou voltar o sinal.
+var nuvem = { estado: '', quando: 0 }; // estado: '' | salvando | ok | offline | erro | cheio
+let nuvemRodando = null;
+let nuvemDeNovo = false;
+let nuvemTimer = 0;
+function agendarNuvem() {
+  clearTimeout(nuvemTimer);
+  nuvemTimer = setTimeout(sincronizarNuvem, 2000);
+}
+function sincronizarNuvem() {
+  if (nuvemRodando) { nuvemDeNovo = true; return nuvemRodando; }
+  nuvemRodando = (async () => {
+    try { do { nuvemDeNovo = false; await nuvemUmaVez(); } while (nuvemDeNovo); } finally { nuvemRodando = null; }
+  })();
+  return nuvemRodando;
+}
+function mostrarNuvem(estado) {
+  nuvem = { estado, quando: estado === 'ok' ? Date.now() : nuvem.quando };
+  const n = $('histNota');
+  if (n && histDlg?.open) n.innerHTML = textoNotaHist();
+}
+async function nuvemUmaVez() {
+  const p = lerPasse();
+  const ap = lerAparelho();
+  const base = baseApi();
+  if (!CB.liberaHistorico(p) || !ap || !base || base === 'fake') return;
+  if (!navigator.onLine) { mostrarNuvem('offline'); return; }
+  let est;
+  try { est = N.lerEstado(localStorage.getItem(N.NUVEM_KEY), p.codigo); } catch { return; }
+  let mudouAqui = false;
+  mostrarNuvem('salvando');
+  for (let volta = 0; volta < 40; volta++) {
+    const enviado = N.mudancas(hist, est.foto);
+    let r, d;
+    try {
+      r = await fetch(`${base}/historico`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ codigo: p.codigo, aparelho: ap, anterior: est.anterior || undefined, desde: N.desdeDo(est, volta === 0), rodas: enviado.rodas, apagadas: enviado.apagadas }),
+      });
+      d = await r.json();
+    } catch { mostrarNuvem('offline'); break; }
+    if (!r.ok) {
+      if (r.status === 404 || r.status === 409) localStorage.removeItem(PASSE_KEY); // cancelado ou o código foi para outros celulares
+      else if (r.status === 410 && d?.expira) guardarPasseDe(p, d); // venceu: o histórico fica guardado na nuvem
+      mostrarNuvem(d?.cheio ? 'cheio' : 'erro');
+      if (r.status === 404 || r.status === 410) renderAposNuvem();
+      break;
+    }
+    if (d?.expira) guardarPasseDe(p, d);
+    const novo = N.aplicar(hist, d.rodas || [], enviado);
+    if (novo !== hist) { hist = novo; saveHist(false); mudouAqui = true; }
+    est = N.avancar(est, enviado, d);
+    try { localStorage.setItem(N.NUVEM_KEY, JSON.stringify(est)); } catch { /* sem armazenamento */ }
+    if (!enviado.resto && !d.mais) { mostrarNuvem('ok'); break; }
+  }
+  if (mudouAqui) { track('historico-nuvem-baixou'); renderAposNuvem(); }
+}
+// a nuvem trouxe rodas (ou o código venceu): atualiza o que está na tela
+function renderAposNuvem() {
+  render();
+  if (!histDlg?.open) return;
+  if (!$('histAveView').hidden && H.roundsByKey(hist, histAtual).length) openHistory(histAtual, true);
+  else openBirdList(true);
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && Date.now() - nuvem.quando > 60_000) sincronizarNuvem();
+});
+window.addEventListener('online', () => sincronizarNuvem());
+
+function saveHist(nuvemTambem = true) {
   try { localStorage.setItem(H.HISTORY_KEY, JSON.stringify(hist)); } catch { /* sem armazenamento */ }
   histKey = '';
   fillBirdNames();
+  if (nuvemTambem) agendarNuvem();
 }
 function recordRound() {
   if (s.parcial) return; // parcial não vai para o histórico
@@ -908,8 +1021,20 @@ function showHistDlg(view) {
   topo(); requestAnimationFrame(topo); setTimeout(topo, 120);
 }
 // lista de todas as aves (botão 📒 no topo)
-function openBirdList() {
-  track('historico-lista');
+// nota embaixo da lista: só neste celular (grátis) ou na nuvem (Strike Pro)
+function textoNotaHist(vazia = H.birdsList(hist).length === 0) {
+  const sozinha = vazia ? '' : 'Cada roda que chega ao fim com o nome do pássaro entra aqui sozinha.';
+  const p = lerPasse();
+  if (!CB.liberaHistorico(p)) {
+    return `Fica salvo só neste celular. ${sozinha}<button type="button" class="btn hist-nuvem-pro">☁️ Salvar na nuvem com o Strike Pro</button>`;
+  }
+  const st = { salvando: ' Salvando…', ok: ' Tudo salvo.', offline: ' Sem internet agora: salva quando o sinal voltar.',
+    erro: ' Não deu para salvar agora; o app tenta de novo sozinho.', cheio: ' A nuvem encheu (5.000 rodas).' }[nuvem.estado] || '';
+  return `☁️ <b>Salvo na nuvem</b> com o código <b>${escapeHtml(p.codigo)}</b>.${st} Em outro celular, entre com o mesmo código e o histórico volta. ${sozinha}`;
+}
+function openBirdList(silencioso = false) {
+  if (!silencioso) track('historico-lista');
+  $('histNota').innerHTML = textoNotaHist();
   const aves = H.birdsList(hist);
   $('histAves').innerHTML = aves.length ? aves.map((b) => {
     const rec = [15, 10].filter((d) => b.best[d]).map((d) => `<b>${b.best[d]}</b> em ${d} min`).join(' · ');
@@ -921,31 +1046,53 @@ function openBirdList() {
   showHistDlg('aves');
 }
 // histórico de uma ave
-function openHistory(key) {
-  const rounds = H.roundsByKey(hist, key);
-  if (!rounds.length) return openBirdList();
+// rodas desta ave que aparecem: todas com o Pro ou na carência; senão as últimas 5
+function visiveisDa(key) {
+  const todas = H.roundsByKey(hist, key);
+  const pro = proHistorico();
+  const carenciaAte = !pro && H.emCarencia(carencia, key, Date.now()) ? carencia.ate : 0;
+  return { todas, pro, carenciaAte, ...H.rodasVisiveis(todas, pro || !!carenciaAte) };
+}
+function openHistory(key, silencioso = false) {
+  const vis = visiveisDa(key);
+  const todas = vis.todas;
+  if (!todas.length) return openBirdList(silencioso);
+  const rounds = vis.rodas;
   histAtual = key;
-  track('historico-aberto');
-  $('histTitle').textContent = rounds[0].bird;
-  $('histSub').textContent = ` · ${rounds.length} ${rounds.length === 1 ? 'roda salva' : 'rodas salvas'}`;
-  const sm = H.summary(rounds);
+  if (!silencioso) {
+    track('historico-aberto');
+    if (vis.trancadas) track('historico-trancado');
+  }
+  $('histTitle').textContent = todas[0].bird;
+  $('histSub').textContent = ` · ${todas.length} ${todas.length === 1 ? 'roda salva' : 'rodas salvas'}`;
+  // recorde e média contam todas as rodas (igual ao resumo da tela de contagem, que é grátis)
+  const sm = H.summary(todas);
   $('histCards').innerHTML = [15, 10].filter((d) => sm[d]).map((d) => `
     <div class="hist-card"><span class="muted">${d} min · ${sm[d].count} ${sm[d].count === 1 ? 'roda' : 'rodas'}</span>
     <div><b class="num">${sm[d].best}</b><small>recorde</small></div><div><b class="num">${sm[d].avg}</b><small>média</small></div></div>`).join('');
   // evolução: últimas 12 rodas do tempo mais usado
   const d = [15, 10].sort((a, b) => (sm[b]?.count ?? 0) - (sm[a]?.count ?? 0))[0];
   const serie = rounds.filter((r) => r.durationMin === d).slice(0, 12).reverse();
+  const smVis = H.summary(rounds);
   const max = Math.max(1, ...serie.map((r) => r.total));
   const W = 260, Hh = 90, bw = W / Math.max(serie.length, 6);
   $('histChart').innerHTML = serie.length < 2 ? '' : `<p class="muted hist-chart-tit">Evolução nas rodas de ${d} min</p>
     <svg class="hist-chart" viewBox="0 0 ${W} ${Hh + 16}" aria-hidden="true">${serie.map((r, i) => {
       const h = Math.max(3, (r.total / max) * Hh), x = i * bw + bw * 0.15;
-      return `<rect class="${r.total === sm[d].best ? 'top' : ''}" x="${x}" y="${Hh - h}" width="${bw * 0.7}" height="${h}" rx="3"/>`
+      return `<rect class="${r.total === smVis[d].best ? 'top' : ''}" x="${x}" y="${Hh - h}" width="${bw * 0.7}" height="${h}" rx="3"/>`
         + `<text x="${x + bw * 0.35}" y="${Hh + 12}" text-anchor="middle">${r.total}</text>`;
     }).join('')}</svg>`;
   // por dia: a de 10 (classificatória) e a de 15 (final) da ave no mesmo dia ficam juntas
   let i = 0;
-  $('histList').innerHTML = H.byDay(rounds, fmtDate).map((dia) => `
+  const dataLonga = (t) => new Date(t).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  const aviso = vis.carenciaAte
+    ? `<li class="hist-aviso">🎁 <span>Histórico completo liberado até <b>${dataLonga(vis.carenciaAte)}</b>. Depois ficam as últimas ${H.RODAS_GRATIS} rodas grátis, ou todas com o <b>Strike Pro</b>.</span></li>`
+    : vis.pro && todas.length > H.RODAS_GRATIS ? '<li class="hist-aviso pro">⭐ <span><b>Strike Pro</b>: histórico completo e salvo na nuvem</span></li>' : '';
+  const trancado = !vis.trancadas ? '' : `<li class="hist-trancado">
+      <span class="hist-cadeado" aria-hidden="true">🔒</span>
+      <span><b>${vis.trancadas} ${vis.trancadas === 1 ? 'roda mais antiga' : 'rodas mais antigas'}</b><small>Continuam guardadas neste celular. O grátis mostra as últimas ${H.RODAS_GRATIS}.</small></span>
+      <button type="button" class="btn primary hist-pro">⭐ Ver com o Pro</button></li>`;
+  $('histList').innerHTML = aviso + H.byDay(rounds, fmtDate).map((dia) => `
     <li class="hist-dia"><span>${dia.day}</span>${dia.dez != null && dia.quinze != null
       ? `<span><b class="num">${dia.dez}</b> nos dez · <b class="num">${dia.quinze}</b> nos quinze</span>` : ''}</li>`
     + dia.rounds.map((r) => { i++; return `
@@ -961,7 +1108,7 @@ function openHistory(key) {
         <div class="minutes hist-minutos">${minutosDaRoda(r)}</div>
         <button type="button" class="btn share hist-share" data-id="${escapeHtml(r.id)}">Compartilhar esta roda</button>
       </div>
-    </li>`; }).join('')).join('');
+    </li>`; }).join('')).join('') + trancado;
   // "Contar esta ave" só faz sentido se não for a ave que já está no contador
   $('histUsar').hidden = H.birdKey(s.bird) === key && !s.finished;
   showHistDlg('ave');
@@ -1033,10 +1180,27 @@ function textoDoHistorico(rounds) {
     '', ...dias, '', RODAPE].join('\n');
 }
 $('histShare').addEventListener('click', (e) => {
-  const rounds = H.roundsByKey(hist, histAtual);
+  const rounds = visiveisDa(histAtual).rodas;
   if (rounds.length) compartilhar(e.currentTarget, () => fichaDoHistorico(rounds), textoDoHistorico(rounds), 'historico-compartilhar');
 });
+// "Ver com o Pro": fecha o histórico (a tela do Pix fica por cima de tudo) e volta para a mesma ave depois
+function abrirPro() {
+  const ave = histAtual;
+  track('historico-ver-pro');
+  histDlg.close();
+  aoFecharCamera = () => { if (ave && H.roundsByKey(hist, ave).length) openHistory(ave); };
+  abrirCamera({ loja: true });
+}
+// grátis: "Salvar na nuvem com o Strike Pro" (também é por aqui que o celular novo entra com o código)
+$('histNota').addEventListener('click', (e) => {
+  if (!e.target.closest('.hist-nuvem-pro')) return;
+  track('historico-nuvem-pro');
+  histDlg.close();
+  aoFecharCamera = () => openBirdList();
+  abrirCamera({ loja: true });
+});
 $('histList').addEventListener('click', (e) => {
+  if (e.target.closest('.hist-pro')) { abrirPro(); return; }
   const sh = e.target.closest('.hist-share');
   if (sh) {
     const r = hist.rounds.find((x) => x.id === sh.dataset.id);
@@ -1058,7 +1222,7 @@ $('histList').addEventListener('click', (e) => {
 });
 $('histClear').addEventListener('click', () => {
   const nome = H.roundsByKey(hist, histAtual)[0]?.bird || '';
-  if (!confirm(`Apagar todo o histórico de ${nome} neste celular?`)) return;
+  if (!confirm(`Apagar todo o histórico de ${nome}${proHistorico() ? ' (neste celular e na nuvem)' : ' neste celular'}?`)) return;
   hist = H.removeBird(hist, histAtual); saveHist(); render();
   openBirdList();
 });

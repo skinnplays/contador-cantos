@@ -76,3 +76,39 @@ test('agrupa por dia: a de 10 e a de 15 da mesma ave no mesmo dia viram dez-quin
   const d = H.byDay(rs, dia);
   assert.deepEqual(d.map((x) => [x.day, x.dez, x.quinze, x.rounds.length]), [['2', 60, null, 1], ['1', 70, 150, 2]]);
 });
+
+// ---------- Strike Pro: histórico completo ----------
+test('grátis mostra as últimas 5 rodas da ave; o resto fica trancado (mas guardado)', () => {
+  let h = H.emptyHistory();
+  for (let i = 1; i <= 8; i++) h = H.addRound(h, rodada('Marechal', 100 + i, i * 1000));
+  const todas = H.roundsByKey(h, 'marechal');
+  const g = H.rodasVisiveis(todas, false);
+  assert.equal(g.rodas.length, 5);
+  assert.equal(g.trancadas, 3);
+  assert.deepEqual(g.rodas.map((r) => r.total), [108, 107, 106, 105, 104]); // as mais novas
+  assert.equal(H.rodasVisiveis(todas, true).rodas.length, 8);
+  assert.equal(H.rodasVisiveis(todas, true).trancadas, 0);
+  assert.equal(H.rodasVisiveis(todas.slice(0, 5), false).trancadas, 0);
+  assert.equal(h.rounds.length, 8); // nada é apagado
+});
+
+test('carência: só as aves que já tinham mais de 5 rodas, por 30 dias', () => {
+  let h = H.emptyHistory();
+  for (let i = 1; i <= 6; i++) h = H.addRound(h, rodada('Marechal', 100 + i, i * 1000));
+  for (let i = 1; i <= 3; i++) h = H.addRound(h, rodada('Trovão', 90 + i, i * 1000));
+  const agora = Date.parse('2026-12-12T12:00:00Z');
+  const c = H.iniciarCarencia(h, agora);
+  assert.deepEqual(c.aves, ['marechal']);
+  assert.equal(c.ate, agora + 30 * 86_400_000);
+  assert.equal(H.emCarencia(c, 'marechal', agora + 29 * 86_400_000), true);
+  assert.equal(H.emCarencia(c, 'marechal', agora + 31 * 86_400_000), false);
+  assert.equal(H.emCarencia(c, 'trovao', agora), false);
+  // quem não tinha nenhuma ave assim não ganha carência depois (fica guardado ate = 0)
+  const nova = H.iniciarCarencia(H.emptyHistory(), agora);
+  assert.deepEqual(nova, { ate: 0, aves: [] });
+  assert.equal(H.emCarencia(nova, 'marechal', agora), false);
+  // ida e volta pelo armazenamento
+  assert.deepEqual(H.lerCarencia(JSON.stringify(c)), c);
+  assert.equal(H.lerCarencia('lixo'), null);
+  assert.equal(H.lerCarencia(null), null);
+});

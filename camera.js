@@ -13,7 +13,7 @@ import * as CB from './cobranca.js';
 // Vazio = sem cobrança (fase de teste). Preencher com o endereço do servidor ao ligar.
 // Teste (só no PC ou na rede de casa, nunca no site): ?pix=fake simula um pagamento;
 // ?pix=<endereço> usa outro servidor; ?pix=0 volta ao normal.
-const PIX_API = 'https://contador-strike-pix.contadorstrike.workers.dev';
+const PIX_API = CB.PIX_API;
 const PIX_KEY = 'contador-cantos.pix-api';
 const pixApi = () => CB.escolherPixApi(location.hostname, lerPref(PIX_KEY, ''), PIX_API);
 // Pix gerado e ainda não confirmado (o vídeo fica guardado até o pagamento cair)
@@ -110,6 +110,7 @@ let salvoId = null; // vídeo aberto da lista "para liberar depois"
 let gravId = null; // id desta gravação (o código com limite não gasta de novo o mesmo vídeo)
 let autoId = null; // vídeo guardado sozinho antes de ir pagar no banco (some depois de entregue)
 let ident = null; // ave / proprietário / espécie gravados junto (vídeo guardado)
+let lojaHistorico = false; // loja aberta pelo "Ver com o Pro" do histórico
 let pago = null; // id do Pix pago para esta gravação (libera todas as exportações dela)
 let hctx = null; // camada do placar na tela (não gravada)
 let eventos = []; // momento (s no vídeo) de cada canto marcado
@@ -293,7 +294,7 @@ function montar() {
       <div class="cam-pix" hidden>
         <div class="cam-pix-planos">
           <p class="cam-pix-tit cam-pix-escolha">Escolha uma opção:</p>
-          <button type="button" class="btn primary cam-plano cam-plano-pacote"><span>⭐ 30 dias, vídeos à vontade</span><b class="cam-preco-pacote"></b></button>
+          <button type="button" class="btn primary cam-plano cam-plano-pacote"><span>⭐ Strike Pro 30 dias<small>vídeos à vontade e histórico completo</small></span><b class="cam-preco-pacote"></b></button>
           <div class="cam-planos-extra"></div>
           <button type="button" class="btn primary cam-plano cam-plano-video"><span>Só este vídeo</span><b class="cam-preco-video"></b></button>
           <details class="cam-pix-temcod">
@@ -319,7 +320,8 @@ function montar() {
           </details>
         </div>
         <div class="cam-pix-feito" hidden>
-          <p class="cam-pix-tit">✓ Pago! Vídeos à vontade até <b class="cam-pix-ate"></b></p>
+          <p class="cam-pix-tit">✓ Pago! Strike Pro liberado até <b class="cam-pix-ate"></b></p>
+          <p class="cam-pix-pro">Vídeos à vontade e o histórico completo de todas as aves.</p>
           <p class="cam-pix-anote">Tire um print desta tela. Com este código você usa em outro celular:<br><b class="cam-pix-cod"></b></p>
           <button type="button" class="btn ghost cam-pix-zap">📲 Mandar o código para o meu WhatsApp</button>
           <button type="button" class="btn primary cam-pix-continuar">Continuar</button>
@@ -602,6 +604,12 @@ export async function openCamera(appApi, opcoes = {}) {
   if (modoDebug) { depurar('abrindo'); const id = setInterval(() => { if (!root) clearInterval(id); else depurar('tique'); }, 1000); }
   // voltou do app do banco com o navegador fechado no meio: reabre o vídeo e confere o Pix
   const pend = lerPendente();
+  // só a loja (comprar o Pro pelo histórico): não liga a câmera; ao terminar, fecha
+  if (opcoes.loja && !pend?.video) {
+    await abrirLoja(pend || null, true);
+    if (root) fechar();
+    return;
+  }
   if (pend && await retomarPendente(pend)) return;
   await ligarCamera();
   if (opcoes.lista) abrirLista();
@@ -1888,7 +1896,7 @@ function cobrarPix(pend = null, aviso = '', loja = false) {
         q.pixZap.textContent = '📲 Mandar o código para o meu WhatsApp';
         q.pixZap.onclick = () => mandarCodigo(r);
         etapa('feito');
-        q.pixContinuar.textContent = loja ? '● Gravar agora' : 'Continuar';
+        q.pixContinuar.textContent = lojaHistorico ? 'Ver o histórico completo' : loja ? '● Gravar agora' : 'Continuar';
         q.pixContinuar.onclick = () => sair(true);
       } else {
         q.pixSt.textContent = 'Pagamento confirmado! Preparando o vídeo…';
@@ -2089,7 +2097,7 @@ function cobrarPix(pend = null, aviso = '', loja = false) {
     q.precoVideo.textContent = q.precoPacote.textContent = '…';
     q.planosExtra.replaceChildren();
     q.planoVideo.hidden = loja; // "só este vídeo" não existe antes de gravar
-    q.pixEscolha.textContent = loja ? 'Grave quantas parciais quiser e libere os vídeos com placar, sem marca:' : 'Escolha uma opção:';
+    q.pixEscolha.textContent = lojaHistorico ? 'Veja todas as rodas de todas as aves e libere vídeos à vontade por 30 dias:' : loja ? 'Grave quantas parciais quiser e libere os vídeos sem marca, com a contagem de cantos:' : 'Escolha uma opção:';
     mostrarPix(true);
     if (pend) { esperar(pend, true); return; }
     etapa('planos');
@@ -2177,11 +2185,13 @@ async function retomarPendente(pend) {
 }
 
 // Botão de comprar na tela da câmera (antes de gravar): só os planos com dias.
-async function abrirLoja(pend = null) {
+async function abrirLoja(pend = null, doHistorico = false) {
   if (phase !== 'idle' && !pend) return;
-  api.track(pend ? 'camera-loja-retomada' : 'camera-loja');
+  api.track(doHistorico ? 'historico-loja' : pend ? 'camera-loja-retomada' : 'camera-loja');
+  lojaHistorico = doHistorico;
   mostrar('comprar');
   await cobrarPix(pend, '', true);
+  lojaHistorico = false;
   pago = null; // a compra vale pelo código guardado, não por esta tela
   mostrar('idle');
 }

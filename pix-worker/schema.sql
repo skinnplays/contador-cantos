@@ -67,3 +67,16 @@ CREATE TABLE IF NOT EXISTS cortesias (
   obs TEXT NOT NULL,                     -- para quem é
   criado TEXT NOT NULL
 );
+
+-- histórico das rodas na nuvem (Strike Pro): a conta é o código STRIKE; cada roda é identificada
+-- pela assinatura dela (tempo|cantos|1º canto|último canto), que não muda se o nome da ave for corrigido.
+-- Apagar no celular deixa a roda marcada (apagada = 1), para não voltar dos outros celulares.
+CREATE TABLE IF NOT EXISTS rodas (
+  codigo TEXT NOT NULL,                  -- STRIKE-XXXXXX
+  sig TEXT NOT NULL,                     -- assinatura da roda
+  dados TEXT NOT NULL,                   -- a roda (JSON, como no celular); '' se apagada
+  apagada INTEGER NOT NULL DEFAULT 0,
+  atualizado INTEGER NOT NULL,           -- ms (relógio do servidor), para o celular baixar só o que mudou
+  PRIMARY KEY (codigo, sig)
+);
+CREATE INDEX IF NOT EXISTS rodas_codigo_atualizado ON rodas (codigo, atualizado, sig);

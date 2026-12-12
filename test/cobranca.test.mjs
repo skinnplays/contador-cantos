@@ -56,7 +56,7 @@ test('mensagem do código para o WhatsApp tem código, validade e como usar', ()
   const m = mensagemCodigo('STRIKE-AB12CD', '2027-01-09T15:00:00Z', 2);
   assert.match(m, /STRIKE-AB12CD/);
   assert.match(m, /Vale até 09\/01\/2027 em até 2 celulares\./);
-  assert.match(m, /contadorstrike\.app\/\?camera=1/);
+  assert.match(m, /abra https:\/\/contadorstrike\.app e toque/);
   assert.match(m, /Tenho cupom ou código/);
   assert.doesNotMatch(mensagemCodigo('STRIKE-AB12CD', '2027-01-09T15:00:00Z'), /em até/); // sem o número de celulares
 });
@@ -120,8 +120,8 @@ test('botão de liberar com código que conta vídeos', () => {
 });
 
 test('botão de comprar antes de gravar', () => {
-  assert.equal(textoComprar(19.9), '⭐ Vídeos à vontade por 30 dias · R$ 19,90');
-  assert.equal(textoComprar(undefined), '⭐ Comprar vídeos à vontade');
+  assert.equal(textoComprar(19.9), '⭐ Strike Pro 30 dias · vídeos e histórico · R$ 19,90');
+  assert.equal(textoComprar(undefined), '⭐ Comprar o Strike Pro');
 });
 
 test('Pix do pacote comprado antes de gravar (sem vídeo) também é retomado', () => {
@@ -140,4 +140,14 @@ test('linkAjuda: WhatsApp do dono com o número do Pix, sem a chave', async () =
   assert.equal(u.origin + u.pathname, 'https://wa.me/5511989406508');
   assert.match(u.searchParams.get('text'), /Número do Pix: 123456789/);
   assert.doesNotMatch(CB.linkAjuda(undefined), /Pix%3A/);
+});
+
+test('histórico completo: qualquer código dentro da validade libera (até o de vídeos contados já esgotado)', async () => {
+  const { liberaHistorico } = await import('../cobranca.js');
+  const agora = Date.parse('2026-12-12T12:00:00Z');
+  const futuro = '2027-01-11T00:00:00Z';
+  assert.equal(liberaHistorico({ codigo: 'STRIKE-AAAAAA', expira: futuro, usos: null }, agora), true);
+  assert.equal(liberaHistorico({ codigo: 'STRIKE-AAAAAA', expira: futuro, usos: 5, restam: 0 }, agora), true);
+  assert.equal(liberaHistorico({ codigo: 'STRIKE-AAAAAA', expira: '2026-12-01T00:00:00Z' }, agora), false);
+  assert.equal(liberaHistorico(null, agora), false);
 });

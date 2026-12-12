@@ -26,6 +26,8 @@
 //   POST /admin/codigo/cancelar {codigo, motivo?}   POST /admin/codigo/reativar {codigo}
 //   Estorno ou contestação no Mercado Pago (aviso em /mp/aviso): cancela o código e tira a venda das contas.
 //   POST /passe/usar         gasta 1 vídeo de um código com limite {codigo, aparelho, video}
+//   POST /historico          histórico na nuvem (Strike Pro) {codigo, aparelho, anterior?, desde:{t,sig}, rodas:[{sig,roda}], apagadas:[sig]}
+//                            grava o que o celular mudou e devolve o que mudou na nuvem depois de `desde`
 //
 // Planos (Strike Pro): vídeo avulso, Pro 30 dias, Temporada (6 meses), Anual e Criatório (5 celulares).
 // Os planos com dias geram um código STRIKE-XXXXXX, pago uma vez, sem renovação automática.
@@ -359,6 +361,76 @@ async function dentroDoLimite(limitador, req, grupo) {
   if (!limitador) return true;
   const ip = req.headers.get('CF-Connecting-IP') || 'sem-ip';
   try { return (await limitador.limit({ key: `${grupo}:${ip}` })).success; } catch (e) { console.error("limite falhou:", e?.message || e); return true; }
+}
+
+// ---------- histórico na nuvem (Strike Pro) ----------
+// A conta é o código STRIKE (no celular que entrou com ele). Cada roda vai pela assinatura dela
+// (tempo|cantos|1º canto|último canto): corrigir o nome da ave troca a roda, não duplica.
+const SIG_OK = /^[\d.|-]{3,80}$/;
+export const RODAS_POR_ENVIO = 200;
+export const RODAS_POR_RESPOSTA = 500;
+export const MAX_RODAS_NUVEM = 5000;
+const MAX_BYTES_RODA = 20_000;
+
+/** Confere o que o celular mandou. Devolve {linhas: [{s, d, a}], desde} ou null se veio algo estranho. */
+export function lerEnvioHistorico(b) {
+  const rodas = Array.isArray(b?.rodas) ? b.rodas : [];
+  const apagadas = Array.isArray(b?.apagadas) ? b.apagadas : [];
+  if (rodas.length > RODAS_POR_ENVIO || apagadas.length > RODAS_POR_ENVIO) return null;
+  const linhas = [];
+  for (const x of rodas) {
+    const r = x?.roda;
+    const d = r && typeof r === 'object' && !Array.isArray(r) && typeof r.id === 'string' ? JSON.stringify(r) : '';
+    if (!SIG_OK.test(String(x?.sig)) || !d || d.length > MAX_BYTES_RODA) return null;
+    linhas.push({ s: x.sig, d, a: 0 });
+  }
+  for (const sig of apagadas) {
+    if (!SIG_OK.test(String(sig))) return null;
+    linhas.push({ s: sig, d: '', a: 1 });
+  }
+  const t = Number(b?.desde?.t ?? 0);
+  const sig = String(b?.desde?.sig ?? '');
+  if (!Number.isFinite(t) || t < 0 || sig.length > 80) return null;
+  return { linhas, desde: { t: Math.floor(t), sig } };
+}
+
+/** Grava o que o celular mudou e devolve o que mudou na nuvem depois de `desde`. [status, dados] */
+async function sincronizarHistorico(env, codigo, b, envio) {
+  const agora = Date.now();
+  // renovou com outro código: traz o histórico do código anterior, se este celular usou aquele código
+  const anterior = normalizarCodigo(b.anterior);
+  if (anterior && anterior !== codigo) {
+    const velho = await env.PASSES.get(`passe:${anterior}`, 'json');
+    if (velho?.aparelhos?.includes(b.aparelho)) {
+      await env.DB.prepare(`INSERT OR IGNORE INTO rodas (codigo, sig, dados, apagada, atualizado)
+        SELECT ?, sig, dados, apagada, ? FROM rodas WHERE codigo = ?`).bind(codigo, agora, anterior).run();
+    }
+  }
+  const novas = envio.linhas.filter((l) => !l.a).length;
+  if (novas) {
+    const { n } = await env.DB.prepare('SELECT COUNT(*) AS n FROM rodas WHERE codigo = ? AND apagada = 0').bind(codigo).first();
+    if (n + novas > MAX_RODAS_NUVEM) return [413, { erro: `A nuvem guarda até ${MAX_RODAS_NUVEM} rodas por código.`, cheio: true }];
+  }
+  if (envio.linhas.length) {
+    // uma consulta só (o D1 limita consultas e parâmetros por pedido): as rodas vão juntas num JSON
+    await env.DB.prepare(`INSERT INTO rodas (codigo, sig, dados, apagada, atualizado)
+      SELECT ?, json_extract(value, '$.s'), json_extract(value, '$.d'), json_extract(value, '$.a'), ? FROM json_each(?) WHERE true
+      ON CONFLICT (codigo, sig) DO UPDATE SET dados = excluded.dados, apagada = excluded.apagada, atualizado = excluded.atualizado`)
+      .bind(codigo, agora, JSON.stringify(envio.linhas)).run();
+  }
+  const { t, sig } = envio.desde;
+  const { results } = await env.DB.prepare(`SELECT sig, dados, apagada, atualizado FROM rodas
+    WHERE codigo = ? AND (atualizado > ? OR (atualizado = ? AND sig > ?)) ORDER BY atualizado, sig LIMIT ?`)
+    .bind(codigo, t, t, sig, RODAS_POR_RESPOSTA + 1).all();
+  const mais = results.length > RODAS_POR_RESPOSTA;
+  const lista = results.slice(0, RODAS_POR_RESPOSTA);
+  const rodas = lista.map((r) => {
+    let roda = null;
+    if (!r.apagada) { try { roda = JSON.parse(r.dados); } catch { /* estragada: vai como apagada */ } }
+    return { sig: r.sig, roda };
+  });
+  const ult = lista.at(-1);
+  return [200, { rodas, mais, cursor: ult ? { t: ult.atualizado, sig: ult.sig } : { t, sig } }];
 }
 
 export default {
@@ -760,6 +832,23 @@ export default {
         }
         await env.PASSES.put(`passe:${codigo}`, JSON.stringify(passe));
         return json({ ok: true, ...infoPasse(codigo, passe) });
+      }
+
+      // histórico na nuvem (Strike Pro): só com código válido, no celular que entrou com ele
+      if (rota('POST', '/historico')) {
+        if (!env.DB) return json({ erro: 'nuvem não configurada' }, 503);
+        const b = await corpo();
+        const codigo = normalizarCodigo(b.codigo);
+        if (!codigo) return json({ erro: 'Código inválido. Ele tem o formato STRIKE-XXXXXX.' }, 400);
+        if (!aparelhoOk(b.aparelho)) return json({ erro: 'aparelho inválido' }, 400);
+        const envio = lerEnvioHistorico(b);
+        if (!envio) return json({ erro: 'dados inválidos' }, 400);
+        const passe = await env.PASSES.get(`passe:${codigo}`, 'json');
+        const erro = entrarNoAparelho(passe, b.aparelho);
+        if (erro) return json(erro[1], erro[0]);
+        if (passe.mudou) { delete passe.mudou; await env.PASSES.put(`passe:${codigo}`, JSON.stringify(passe)); }
+        const [status, dados] = await sincronizarHistorico(env, codigo, b, envio);
+        return json(status === 200 ? { ...infoPasse(codigo, passe), ...dados } : dados, status);
       }
 
       return json({ erro: 'não encontrado' }, 404);

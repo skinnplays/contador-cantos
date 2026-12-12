@@ -69,7 +69,7 @@ export function lembreteIcs(quando, n = 1) {
   const fim = new Date(quando.getTime() + 15 * 60_000);
   const agora = new Date();
   const utc = `${agora.getUTCFullYear()}${p(agora.getUTCMonth() + 1)}${p(agora.getUTCDate())}T${p(agora.getUTCHours())}${p(agora.getUTCMinutes())}00Z`;
-  const url = 'https://contadorstrike.app/?camera=1&videos=1';
+  const url = 'https://contadorstrike.app/?videos=1';
   const txt = n === 1 ? 'Você tem um vídeo da parcial para liberar.' : `Você tem ${n} vídeos da parcial para liberar.`;
   return [
     'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Contador Strike//PT-BR', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',

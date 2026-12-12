@@ -20,7 +20,7 @@ export function parseHistory(text) {
   return emptyHistory();
 }
 
-function isRound(r) {
+export function isRound(r) {
   return !!r && typeof r.id === 'string' && typeof r.bird === 'string' && typeof r.key === 'string'
     && Number.isFinite(r.at) && (r.durationMin === 10 || r.durationMin === 15)
     && Number.isInteger(r.total) && r.total >= 0
@@ -46,7 +46,7 @@ export function addRound(h, r) {
 }
 
 // a mesma roda, qualquer que seja o nome (id = "<ave>|<assinatura da roda>")
-const sigOf = (id) => id.split('|').slice(-4).join('|');
+export const sigOf = (id) => id.split('|').slice(-4).join('|');
 
 /** Salva a roda; se ela já estava salva com outro nome (nome digitado/corrigido depois), troca o nome. */
 export function upsertRound(h, r) {
@@ -110,6 +110,37 @@ export function compare(rounds, r) {
   if (!prev) return { kind: 'first' };
   if (r.total > prev.best) return { kind: 'record', before: prev.best };
   return { kind: 'avg', diff: r.total - prev.avg, avg: prev.avg };
+}
+
+// ---------- Strike Pro: histórico completo ----------
+// Grátis: cada ave mostra as últimas 5 rodas; as mais antigas continuam salvas (aparecem trancadas).
+// Quem já tinha ave com mais de 5 rodas quando isso entrou vê tudo dessas aves por 30 dias (carência).
+export const RODAS_GRATIS = 5;
+export const CARENCIA_DIAS = 30;
+export const CARENCIA_KEY = 'contador-cantos.historico-carencia';
+
+/** Carência calculada uma vez, na primeira abertura depois da atualização: {ate, aves: [chaves]}. */
+export function iniciarCarencia(h, agora) {
+  const conta = {};
+  for (const r of h.rounds) conta[r.key] = (conta[r.key] || 0) + 1;
+  const aves = Object.keys(conta).filter((k) => conta[k] > RODAS_GRATIS);
+  return { ate: aves.length ? agora + CARENCIA_DIAS * 86_400_000 : 0, aves };
+}
+
+export function lerCarencia(txt) {
+  try {
+    const c = JSON.parse(txt);
+    if (c && Number.isFinite(c.ate) && Array.isArray(c.aves)) return { ate: c.ate, aves: c.aves.filter((k) => typeof k === 'string') };
+  } catch { /* vazio ou estragado */ }
+  return null;
+}
+
+export const emCarencia = (c, key, agora) => !!c && c.ate > agora && c.aves.includes(key);
+
+/** Rodas que aparecem (mais nova primeiro) e quantas ficam trancadas. */
+export function rodasVisiveis(rounds, liberado) {
+  if (liberado || rounds.length <= RODAS_GRATIS) return { rodas: rounds, trancadas: 0 };
+  return { rodas: rounds.slice(0, RODAS_GRATIS), trancadas: rounds.length - RODAS_GRATIS };
 }
 
 /**

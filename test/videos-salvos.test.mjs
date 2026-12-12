@@ -22,6 +22,6 @@ test('lembrete .ics tem horário local, alarme e link para a lista', () => {
   assert.match(ics, /DTEND:20261201T134500\r\n/);
   assert.match(ics, /BEGIN:VALARM\r\nTRIGGER:PT0M/);
   assert.match(ics, /Você tem 2 vídeos da parcial/);
-  assert.match(ics, /URL:https:\/\/contadorstrike\.app\/\?camera=1&videos=1/);
+  assert.match(ics, /URL:https:\/\/contadorstrike\.app\/\?videos=1/);
   assert.ok(ics.endsWith('END:VCALENDAR\r\n'));
 });
