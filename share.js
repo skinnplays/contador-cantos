@@ -248,7 +248,7 @@ function loadImg(src) {
 // desenha num canvas alto e corta na altura usada
 async function ficha(draw) {
   await loadFont();
-  const logo = await loadImg('icon-192.png');
+  const logo = await loadImg('selo-192.png');
   const c = document.createElement('canvas');
   c.width = FW; c.height = 3000;
   const ctx = c.getContext('2d');

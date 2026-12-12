@@ -97,7 +97,7 @@ export const PRODUCTS = [
     name: 'Os melhores produtos pro seu coleiro',
     text: 'Uma seleção do Criatório Strike com rações, farinhadas e suplementos para o seu coleiro chegar bem na próxima roda.',
     link: 'https://meli.la/33b6JSp',
-    image: 'icon-512.png',
+    image: 'selo-512.png',
     cta: 'Ver a seleção',
     durations: [10, 15],
     species: ['Coleiro'],

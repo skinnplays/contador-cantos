@@ -594,7 +594,7 @@ export async function openCamera(appApi, opcoes = {}) {
   q.owner.value = api.getOwner();
   try { const d = localStorage.getItem(LOGO_KEY); if (d) logoImg = await loadImg(d); } catch { /* sem armazenamento */ }
   q.logoDel.hidden = !logoImg;
-  appLogo = await loadImg('icon-192.png');
+  appLogo = await loadImg('selo-192.png');
   loadFont();
   atualizarQual();
   mostrar('idle');

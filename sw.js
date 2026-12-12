@@ -1,9 +1,9 @@
 // Busca sempre a versão mais nova na internet. Sem sinal (ou se demorar mais de 4 s),
 // usa a cópia guardada, assim o app funciona offline e as atualizações chegam na hora.
-const CACHE = 'contador-cantos-v78';
+const CACHE = 'contador-cantos-v79';
 const ASSETS = [
   './', 'index.html', 'styles.css', 'app.js', 'logic.js', 'offers.js', 'share.js', 'tour.js', 'install-art.js', 'history.js', 'nuvem.js', 'count.js', 'camera.js', 'cobranca.js', 'videos-salvos.js', 'vendor/mediabunny.js', 'anton-latin.woff2', 'manifest.webmanifest',
-  'logo-96.png', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png',
+  'selo-96.png', 'selo-180.png', 'selo-192.png', 'selo-512.png', 'selo-maskable-512.png',
 ];
 const TIMEOUT_MS = 4000;
 
@@ -80,7 +80,7 @@ self.addEventListener('sync', (e) => {
     if (!n || self.Notification?.permission !== 'granted') return;
     await self.registration.showNotification('Vídeos da roda esperando', {
       body: n === 1 ? 'Você tem 1 vídeo da parcial para liberar. Toque para abrir.' : `Você tem ${n} vídeos da parcial para liberar. Toque para abrir.`,
-      icon: 'icon-192.png',
+      icon: 'selo-192.png',
       tag: 'videos-pendentes',
       data: { url: './?videos=1' },
     });
