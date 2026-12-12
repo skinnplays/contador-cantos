@@ -107,6 +107,20 @@
       </table></div>
     </form>
 
+    <h2>Achar ou cancelar um código</h2>
+    <form id="formBusca" class="card">
+      <div class="linha">
+        <div style="flex:2 1 260px"><label for="bBusca">Código ou número do Pix</label>
+          <input id="bBusca" maxlength="30" required placeholder="STRIKE-XXXXXX ou 1234567890" autocapitalize="characters"></div>
+        <div style="flex:0 0 auto"><button class="btn">Buscar</button></div>
+      </div>
+      <p class="erro" id="erroBusca" role="status"></p>
+      <div id="achado" hidden style="margin-top:6px"></div>
+      <p class="muted small" style="margin:10px 0 0">O número do Pix aparece na mensagem de WhatsApp que o cliente manda pelo botão de ajuda e no Mercado Pago.
+        <b>Estornou no Mercado Pago?</b> O código daquela compra é cancelado sozinho e a venda sai das contas e da comissão do divulgador.
+        O cancelamento vale na próxima vez que o celular abrir o app com internet. Vídeo avulso já liberado fica com o cliente.</p>
+    </form>
+
     <h2>Todos os divulgadores</h2>
     <div class="card rolar">
       <table>
@@ -219,7 +233,8 @@
         <td class="n">${v30.n}</td><td class="n">${reais(v30.valor)}</td><td class="n">${reais(vt.valor)}</td>
         <td><button class="btn ghost" data-salvar-plano="${p.id}">Salvar</button></td></tr>`;
     }).join('');
-    $('totaisPlanos').textContent = `Vendido nos últimos 30 dias: ${reais(t30)} · desde o início: ${reais(tTudo)} (antes da taxa do Pix e das comissões)`;
+    $('totaisPlanos').textContent = `Vendido nos últimos 30 dias: ${reais(t30)} · desde o início: ${reais(tTudo)} (antes da taxa do Pix e das comissões)`
+      + (d.estornos?.n ? ` · estornados (fora das contas): ${d.estornos.n}, ${reais(d.estornos.valor)}` : '');
     previa();
   }
   $('planos').onclick = async (e) => {
@@ -296,6 +311,53 @@
     if (!b || !confirm(`Cancelar o código ${b.dataset.cancelar}? Ele para de liberar vídeos na próxima vez que o celular abrir o app com internet.`)) return;
     try { await api('/admin/cortesia/cancelar', { codigo: b.dataset.cancelar }); await carregarCortesias(); }
     catch (err) { $('erroCortesia').textContent = err.message; }
+  };
+
+  // ---------- achar / cancelar qualquer código ----------
+  let achado = null;
+  function mostrarAchado(d) {
+    achado = d;
+    const c = d.codigo;
+    const pg = d.pagamento;
+    const linhas = [];
+    if (pg) linhas.push(`Pix <b>${esc(pg.id)}</b> · ${esc(nomePlano(pg.produto))} · ${reais(pg.valor)} · <b>${esc(pg.situacao)}</b>${pg.pagoEm ? ` · pago em ${dataHora(pg.pagoEm)}` : ''}`);
+    if (d.venda) linhas.push(d.venda.estornado
+      ? `Venda <b>fora das contas</b> (estornada em ${dataHora(d.venda.estornado)})${d.venda.cupom ? ` · comissão de ${esc(d.venda.cupom)} retirada` : ''}`
+      : `Venda contada${d.venda.cupom ? ` · divulgador ${esc(d.venda.cupom)}, comissão ${reais(d.venda.comissao)}` : ' · sem divulgador'}`);
+    if (c) {
+      const sit = c.cancelado ? `<b style="color:var(--bad)">cancelado</b> em ${dataHora(c.cancelado)}${c.motivo ? ` (${esc(c.motivo)})` : ''}`
+        : c.vencido ? 'vencido' : '<b class="ok">ativo</b>';
+      linhas.push(`Código <b class="gold">${esc(c.codigo)}</b> · ${c.cortesia ? `cortesia (${esc(c.obs)})` : esc(nomePlano(c.plano))} · vale até ${c.nuncaVence ? 'nunca vence' : dia(c.expira)}
+        · ${c.celulares} de ${c.maxCelulares == null ? '∞' : c.maxCelulares} celulares · ${sit}`);
+      linhas.push(c.cancelado
+        ? `<button type="button" class="btn ghost" data-reativar="${esc(c.codigo)}">Reativar código</button>`
+        : `<button type="button" class="btn" style="background:var(--bad)" data-cancelar-cod="${esc(c.codigo)}">Cancelar código</button>`);
+    } else if (pg) {
+      linhas.push(`<span class="muted">${pg.produto === 'video' ? 'Vídeo avulso: não tem código para cancelar.' : 'Este Pix ainda não gerou código.'}</span>`);
+    }
+    $('achado').innerHTML = linhas.map((l) => `<p style="margin:4px 0">${l}</p>`).join('');
+    $('achado').hidden = false;
+  }
+  async function buscar(txt) {
+    $('erroBusca').textContent = '';
+    $('achado').hidden = true;
+    try { mostrarAchado(await api(`/admin/codigo?busca=${encodeURIComponent(txt)}`)); }
+    catch (err) { $('erroBusca').textContent = err.message; }
+  }
+  $('formBusca').onsubmit = (e) => { e.preventDefault(); buscar($('bBusca').value.trim()); };
+  $('achado').onclick = async (e) => {
+    const can = e.target.closest('[data-cancelar-cod]');
+    const rea = e.target.closest('[data-reativar]');
+    if (!can && !rea) return;
+    const codigo = can ? can.dataset.cancelarCod : rea.dataset.reativar;
+    if (can && !confirm(`Cancelar o código ${codigo}? Ele para de valer na próxima vez que o celular abrir o app com internet.\n\n(Isso não devolve dinheiro: o estorno é no Mercado Pago.)`)) return;
+    if (rea && !confirm(`Reativar o código ${codigo}?`)) return;
+    try {
+      await api(can ? '/admin/codigo/cancelar' : '/admin/codigo/reativar', { codigo });
+      await buscar(achado?.pagamento?.id || codigo);
+      $('erroBusca').innerHTML = `<span class="ok">✓ Código ${esc(codigo)} ${can ? 'cancelado' : 'reativado'}.</span>`;
+      await carregarCortesias();
+    } catch (err) { $('erroBusca').textContent = err.message; }
   };
 
   async function carregar() {
@@ -381,8 +443,8 @@
     $('detalhe').hidden = false;
     $('tituloDetalhe').textContent = `${cupom} · a pagar ${reais(p?.saldo.aReceber)}`;
     $('rValor').value = p?.saldo.aReceber > 0 ? p.saldo.aReceber.toFixed(2) : '';
-    $('vendas').innerHTML = d.vendas.length ? d.vendas.map((v) => `<tr><td>${dataHora(v.em)}</td><td>${esc(nomePlano(v.produto))}</td>
-      <td>${v.origem === 'link' ? 'link' : 'cupom'}</td><td class="n">${reais(v.valor)}</td><td class="n">${reais(v.comissao)}</td><td class="small muted">${esc(v.pagamento)}</td></tr>`).join('')
+    $('vendas').innerHTML = d.vendas.length ? d.vendas.map((v) => `<tr class="${v.estornado ? 'inativo' : ''}"><td>${dataHora(v.em)}</td><td>${esc(nomePlano(v.produto))}${v.estornado ? ' <span class="tag">estornada</span>' : ''}</td>
+      <td>${v.origem === 'link' ? 'link' : 'cupom'}</td><td class="n">${reais(v.valor)}</td><td class="n">${v.estornado ? `<s>${reais(v.comissao)}</s>` : reais(v.comissao)}</td><td class="small muted">${esc(v.pagamento)}</td></tr>`).join('')
       : '<tr><td colspan="6" class="muted">Nenhuma venda ainda.</td></tr>';
   }
 

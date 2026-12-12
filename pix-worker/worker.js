@@ -22,6 +22,9 @@
 //   POST /admin/cortesia     gera código grátis {obs, dias|null, aparelhos|null, videos|null} (null = sem limite)
 //   GET  /admin/cortesias    códigos cortesia com uso
 //   POST /admin/cortesia/cancelar  {codigo}
+//   GET  /admin/codigo?busca=X  acha um código (pago ou cortesia) pelo código ou pelo número do Pix
+//   POST /admin/codigo/cancelar {codigo, motivo?}   POST /admin/codigo/reativar {codigo}
+//   Estorno ou contestação no Mercado Pago (aviso em /mp/aviso): cancela o código e tira a venda das contas.
 //   POST /passe/usar         gasta 1 vídeo de um código com limite {codigo, aparelho, video}
 //
 // Planos (Strike Pro): vídeo avulso, Pro 30 dias, Temporada (6 meses), Anual e Criatório (5 celulares).
@@ -236,11 +239,45 @@ async function registrarVenda(env, { pg, meta, produto }) {
   return (r?.meta?.changes ?? 0) > 0;
 }
 
+// estorno feito pelo dono (refunded) ou contestação do pagador no banco (charged_back)
+export const ESTORNADO = ['refunded', 'charged_back'];
+
+/**
+ * Pagamento estornado: cancela o código daquela compra e tira a venda das contas (e a comissão
+ * do divulgador). Pode rodar várias vezes sem estragar nada. Devolve o código cancelado agora, se havia.
+ */
+async function registrarEstorno(env, { pg }) {
+  if (!ESTORNADO.includes(pg.status)) return null;
+  const agora = new Date().toISOString();
+  if (env.DB) await env.DB.prepare('UPDATE vendas SET estornado = ? WHERE pagamento = ? AND estornado IS NULL').bind(agora, String(pg.id)).run();
+  const codigo = env.PASSES ? await env.PASSES.get(`pg:${pg.id}`) : null;
+  const passe = codigo ? await env.PASSES.get(`passe:${codigo}`, 'json') : null;
+  if (!passe || passe.cancelado) return null;
+  passe.cancelado = agora;
+  passe.motivo = pg.status === 'charged_back' ? 'contestação no banco' : 'estorno';
+  await env.PASSES.put(`passe:${codigo}`, JSON.stringify(passe));
+  return codigo;
+}
+
+const NOME_STATUS = { approved: 'pago', pending: 'aguardando pagamento', in_process: 'em análise', refunded: 'estornado', charged_back: 'contestado no banco', cancelled: 'cancelado / expirou', rejected: 'recusado' };
+const resumoPg = ({ pg, produto }) => ({
+  id: String(pg.id), status: pg.status, situacao: NOME_STATUS[pg.status] || pg.status, produto,
+  valor: reais2(pg.transaction_amount), pagoEm: pg.date_approved || null,
+});
+/** O que a busca do painel mostra: o código (se houver) e a venda ligada a ele. */
+async function resumoBusca(env, codigo, idPg) {
+  const passe = codigo ? await env.PASSES.get(`passe:${codigo}`, 'json') : null;
+  const venda = idPg && env.DB ? await env.DB.prepare('SELECT cupom, valor, comissao_valor AS comissao, estornado FROM vendas WHERE pagamento = ?').bind(String(idPg)).first() : null;
+  return { codigo: passe ? resumoCodigo(codigo, passe) : null, venda };
+}
+
+// vendas que valem (as estornadas ficam guardadas, mas fora das contas)
+const VALE = 'estornado IS NULL';
 const SOMA_VENDAS = 'SELECT COUNT(*) AS n, COALESCE(SUM(valor), 0) AS valor, COALESCE(SUM(comissao_valor), 0) AS comissao FROM vendas';
 
 /** Saldo do divulgador: tudo o que ganhou, o que já recebeu e o que falta receber. */
 async function saldo(env, cupom) {
-  const g = await env.DB.prepare(`${SOMA_VENDAS} WHERE cupom = ?`).bind(cupom).first();
+  const g = await env.DB.prepare(`${SOMA_VENDAS} WHERE cupom = ? AND ${VALE}`).bind(cupom).first();
   const r = await env.DB.prepare('SELECT COALESCE(SUM(valor), 0) AS v FROM repasses WHERE cupom = ?').bind(cupom).first();
   const ganho = reais2(g.comissao);
   const repassado = reais2(r.v);
@@ -251,11 +288,11 @@ async function painel(env, cupom, de, ate) {
   const p = await env.DB.prepare('SELECT cupom, nome, comissao, desconto FROM parceiros WHERE cupom = ?').bind(cupom).first();
   if (!p) return null;
   const cliques = await env.DB.prepare('SELECT COUNT(*) AS n FROM cliques WHERE cupom = ? AND dia BETWEEN ? AND ?').bind(cupom, de, ate).first();
-  const tot = await env.DB.prepare(`${SOMA_VENDAS} WHERE cupom = ? AND dia BETWEEN ? AND ?`).bind(cupom, de, ate).first();
-  const porProduto = (await env.DB.prepare('SELECT produto, COUNT(*) AS n, SUM(valor) AS valor FROM vendas WHERE cupom = ? AND dia BETWEEN ? AND ? GROUP BY produto').bind(cupom, de, ate).all()).results;
+  const tot = await env.DB.prepare(`${SOMA_VENDAS} WHERE cupom = ? AND dia BETWEEN ? AND ? AND ${VALE}`).bind(cupom, de, ate).first();
+  const porProduto = (await env.DB.prepare(`SELECT produto, COUNT(*) AS n, SUM(valor) AS valor FROM vendas WHERE cupom = ? AND dia BETWEEN ? AND ? AND ${VALE} GROUP BY produto`).bind(cupom, de, ate).all()).results;
   const cliquesDia = (await env.DB.prepare('SELECT dia, COUNT(*) AS n FROM cliques WHERE cupom = ? AND dia BETWEEN ? AND ? GROUP BY dia').bind(cupom, de, ate).all()).results;
-  const vendasDia = (await env.DB.prepare('SELECT dia, COUNT(*) AS n, SUM(comissao_valor) AS comissao FROM vendas WHERE cupom = ? AND dia BETWEEN ? AND ? GROUP BY dia').bind(cupom, de, ate).all()).results;
-  const ultimas = (await env.DB.prepare('SELECT em, produto, valor, comissao_valor AS comissao, origem FROM vendas WHERE cupom = ? AND dia BETWEEN ? AND ? ORDER BY em DESC LIMIT 50').bind(cupom, de, ate).all()).results;
+  const vendasDia = (await env.DB.prepare(`SELECT dia, COUNT(*) AS n, SUM(comissao_valor) AS comissao FROM vendas WHERE cupom = ? AND dia BETWEEN ? AND ? AND ${VALE} GROUP BY dia`).bind(cupom, de, ate).all()).results;
+  const ultimas = (await env.DB.prepare(`SELECT em, produto, valor, comissao_valor AS comissao, origem FROM vendas WHERE cupom = ? AND dia BETWEEN ? AND ? AND ${VALE} ORDER BY em DESC LIMIT 50`).bind(cupom, de, ate).all()).results;
   const repasses = (await env.DB.prepare('SELECT em, valor, obs FROM repasses WHERE cupom = ? ORDER BY em DESC LIMIT 12').bind(cupom).all()).results;
   // série por dia (no máximo 62 dias, para o gráfico)
   const porDia = [];
@@ -288,7 +325,8 @@ export const infoPasse = (codigo, passe) => ({ ativo: true, codigo, expira: pass
 
 /** Confere se o código vale e entra neste celular se ainda couber. Devolve [status, erro] ou null se ok. */
 function entrarNoAparelho(passe, aparelho) {
-  if (!passe || passe.cancelado) return [404, { erro: 'Código não encontrado.' }];
+  if (!passe) return [404, { erro: 'Código não encontrado.' }];
+  if (passe.cancelado) return [404, { erro: 'Este código foi cancelado.', cancelado: true }];
   if (Date.parse(passe.expira) < Date.now()) return [410, { erro: 'Este pacote venceu.', vencido: true, expira: passe.expira }];
   if (passe.aparelhos.includes(aparelho)) return null;
   const max = maxAparelhos(passe);
@@ -306,6 +344,12 @@ export function resumoCortesia(codigo, p) {
     cancelado: p.cancelado || null, vencido: Date.parse(p.expira) < Date.now(),
   };
 }
+
+/** Qualquer código (pago ou cortesia) na busca do painel do dono. */
+export const resumoCodigo = (codigo, p) => ({
+  codigo, ...resumoCortesia(codigo, p), cortesia: !!p.cortesia, plano: p.plano || '', pagamento: p.pagamento || '',
+  motivo: p.motivo || '',
+});
 
 /**
  * Limite de pedidos por IP (Rate Limiting da Cloudflare, bindings LIMITE e LIMITE_LEVE no wrangler.toml):
@@ -332,7 +376,10 @@ export default {
       if (tipo === 'payment' && /^\d{1,20}$/.test(id)) {
         try {
           const pago = await buscarPagamento(env, id);
-          if (pago) await registrarVenda(env, pago);
+          if (pago) {
+            await registrarVenda(env, pago);
+            await registrarEstorno(env, pago);
+          }
         } catch (err) {
           console.log('falha no aviso', String(err));
           return new Response('erro', { status: 500 }); // o Mercado Pago tenta de novo
@@ -422,9 +469,10 @@ export default {
           }
           if (rota('GET', '/admin/planos')) {
             const de30 = diaBR(Date.now() - 29 * DIA_MS);
-            const soma = async (filtro, ...args) => Object.fromEntries((await env.DB.prepare(`SELECT produto, COUNT(*) AS n, SUM(valor) AS valor, SUM(comissao_valor) AS comissao FROM vendas ${filtro} GROUP BY produto`).bind(...args).all()).results
+            const soma = async (filtro, ...args) => Object.fromEntries((await env.DB.prepare(`SELECT produto, COUNT(*) AS n, SUM(valor) AS valor, SUM(comissao_valor) AS comissao FROM vendas WHERE ${VALE} ${filtro} GROUP BY produto`).bind(...args).all()).results
               .map((x) => [x.produto, { n: x.n, valor: reais2(x.valor), comissao: reais2(x.comissao) }]));
-            return json({ planos: await catalogo(env), vendas30: await soma('WHERE dia >= ?', de30), vendasTudo: await soma('') });
+            const est = await env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(valor), 0) AS valor FROM vendas WHERE estornado IS NOT NULL').first();
+            return json({ planos: await catalogo(env), vendas30: await soma('AND dia >= ?', de30), vendasTudo: await soma(''), estornos: { n: est.n, valor: reais2(est.valor) } });
           }
           if (rota('POST', '/admin/plano')) {
             const b = await corpo();
@@ -501,8 +549,45 @@ export default {
           }
           if (rota('GET', '/admin/vendas')) {
             const cupom = normCupom(url.searchParams.get('cupom'));
-            const vendas = (await env.DB.prepare('SELECT pagamento, em, produto, valor, comissao_valor AS comissao, origem FROM vendas WHERE cupom = ? ORDER BY em DESC LIMIT 200').bind(cupom).all()).results;
+            const vendas = (await env.DB.prepare('SELECT pagamento, em, produto, valor, comissao_valor AS comissao, origem, estornado FROM vendas WHERE cupom = ? ORDER BY em DESC LIMIT 200').bind(cupom).all()).results;
             return json({ vendas });
+          }
+          // ---------- qualquer código (pago ou cortesia): achar pelo código ou pelo número do Pix ----------
+          if (rota('GET', '/admin/codigo')) {
+            if (!env.PASSES) return json({ erro: 'códigos não configurados' }, 503);
+            const busca = String(url.searchParams.get('busca') || '').trim();
+            const numPix = /^\d{1,20}$/.test(busca) ? busca : '';
+            let codigo = numPix ? await env.PASSES.get(`pg:${numPix}`) : normalizarCodigo(busca);
+            if (!numPix && !codigo) return json({ erro: 'Digite o código (STRIKE-XXXXXX) ou o número do Pix.' }, 400);
+            const passe = codigo ? await env.PASSES.get(`passe:${codigo}`, 'json') : null;
+            if (!passe) codigo = null;
+            // situação do pagamento no Mercado Pago (para ver se o estorno já entrou)
+            const idPg = numPix || passe?.pagamento || '';
+            let pagamento = null;
+            if (idPg && env.MP_ACCESS_TOKEN) {
+              const achado = await buscarPagamento(env, idPg).catch(() => null);
+              if (achado) {
+                await registrarEstorno(env, achado); // estorno que o aviso do Mercado Pago não trouxe: resolve agora
+                pagamento = resumoPg(achado);
+              }
+            }
+            if (!passe && !pagamento) return json({ erro: numPix ? 'Nenhum Pix nosso com esse número.' : 'Código não encontrado.' }, 404);
+            return json({ ...(await resumoBusca(env, codigo, idPg)), pagamento });
+          }
+          if (rota('POST', '/admin/codigo/cancelar') || rota('POST', '/admin/codigo/reativar')) {
+            const cancelar = url.pathname.endsWith('/cancelar');
+            const b = await corpo();
+            const codigo = normalizarCodigo(b.codigo);
+            const passe = codigo && env.PASSES ? await env.PASSES.get(`passe:${codigo}`, 'json') : null;
+            if (!passe) return json({ erro: 'Código não encontrado.' }, 404);
+            if (cancelar) {
+              passe.cancelado ||= new Date().toISOString();
+              passe.motivo = String(b.motivo || '').trim().slice(0, 80) || passe.motivo || 'cancelado pelo dono';
+            } else {
+              delete passe.cancelado; delete passe.motivo;
+            }
+            await env.PASSES.put(`passe:${codigo}`, JSON.stringify(passe));
+            return json({ ok: true, ...resumoCodigo(codigo, passe) });
           }
           return json({ erro: 'não encontrado' }, 404);
         }
@@ -615,6 +700,7 @@ export default {
         if (meta.chave && !igual(await sha256(url.searchParams.get('k') || ''), meta.chave)) return json({ erro: 'cobrança não encontrada' }, 404);
         const pago = pg.status === 'approved';
         if (pago) await registrarVenda(env, achado);
+        else await registrarEstorno(env, achado);
         // Pix antigos (antes dos planos) não têm dias no metadata: o pacote era 30 dias, 2 celulares
         const dias = Number(meta.dias) || (produto === 'pacote' ? DIAS_PACOTE : 0);
         if (!pago || !(dias > 0)) return json({ status: pg.status, pago, produto });

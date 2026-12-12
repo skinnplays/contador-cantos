@@ -535,3 +535,121 @@ test('segurança: limite de pedidos por IP (ações e consultas separadas)', asy
   await chamar('POST', '/pix', { corpo: { produto: 'video' } });
   assert.match(chaves[0], /^acao:/);
 });
+
+// ---------- estorno e cancelamento de códigos pagos ----------
+const estornar = (id, status = 'refunded') => Object.assign(pagamentos.get(String(id)), { status });
+const aviso = (id) => chamar('POST', '/mp/aviso', { origem: null, corpo: { type: 'payment', data: { id: String(id) } } });
+async function comprarPacote(corpo = { produto: 'pacote', cupom: 'ARQUEIRO' }) {
+  const pix = (await chamar('POST', '/pix', { corpo })).dados;
+  aprovar(pix.id);
+  const st = (await chamar('GET', `/pix/${pix.id}?ap=celular-0001&k=${pix.chave}`)).dados;
+  await aviso(pix.id);
+  return { pix, codigo: st.codigo };
+}
+const ativar = (codigo, aparelho = 'celular-0001') => chamar('POST', '/passe', { corpo: { codigo, aparelho } });
+
+test('estorno no Mercado Pago: cancela o código, tira a venda das contas e a comissão do divulgador', async () => {
+  await criarParceiro();
+  const { pix, codigo } = await comprarPacote();
+  assert.equal((await ativar(codigo)).status, 200);
+  let l = (await chamar('GET', '/admin/parceiros', { token: ADMIN })).dados.parceiros;
+  assert.equal(l[0].saldo.vendas, 1);
+  assert.ok(l[0].saldo.ganho > 0);
+
+  estornar(pix.id);
+  assert.equal((await aviso(pix.id)).status, 200);
+  const r = await ativar(codigo);
+  assert.equal(r.status, 404);
+  assert.equal(r.dados.cancelado, true);
+  assert.match(r.dados.erro, /cancelado/);
+  // gastar vídeo também recusa (o app apaga o código do celular)
+  assert.equal((await usar(codigo, 'video-0001')).status, 404);
+
+  l = (await chamar('GET', '/admin/parceiros', { token: ADMIN })).dados.parceiros;
+  assert.deepEqual([l[0].saldo.vendas, l[0].saldo.ganho, l[0].saldo.aReceber], [0, 0, 0]);
+  const v = (await chamar('GET', '/admin/vendas?cupom=ARQUEIRO', { token: ADMIN })).dados.vendas;
+  assert.equal(v.length, 1);
+  assert.ok(v[0].estornado);
+  const pl = (await chamar('GET', '/admin/planos', { token: ADMIN })).dados;
+  assert.equal(pl.vendasTudo.pacote, undefined);
+  assert.deepEqual(pl.estornos, { n: 1, valor: v[0].valor });
+  const painelP = (await chamar('GET', '/parceiro/painel', { token: await entrar() })).dados;
+  assert.equal(painelP.vendas, 0);
+  assert.equal(painelP.ultimas.length, 0);
+
+  // aviso repetido não muda nada; consulta do Pix estornado não devolve código
+  await aviso(pix.id);
+  const st = (await chamar('GET', `/pix/${pix.id}?ap=celular-0001&k=${pix.chave}`)).dados;
+  assert.equal(st.pago, false);
+  assert.equal(st.codigo, undefined);
+  const busca = (await chamar('GET', `/admin/codigo?busca=${pix.id}`, { token: ADMIN })).dados;
+  assert.equal(busca.codigo.motivo, 'estorno');
+  assert.equal(busca.pagamento.situacao, 'estornado');
+});
+
+test('contestação no banco (chargeback) também cancela, com o motivo certo', async () => {
+  const { pix, codigo } = await comprarPacote({ produto: 'pacote' });
+  estornar(pix.id, 'charged_back');
+  await aviso(pix.id);
+  assert.equal((await ativar(codigo)).status, 404);
+  const b = (await chamar('GET', `/admin/codigo?busca=${codigo}`, { token: ADMIN })).dados;
+  assert.equal(b.codigo.motivo, 'contestação no banco');
+  assert.ok(b.venda.estornado);
+});
+
+test('estorno que o aviso não trouxe: a busca no painel confere no Mercado Pago e cancela', async () => {
+  const { pix, codigo } = await comprarPacote({ produto: 'pacote' });
+  estornar(pix.id); // sem aviso
+  assert.equal((await ativar(codigo)).status, 200);
+  const b = (await chamar('GET', `/admin/codigo?busca=${pix.id}`, { token: ADMIN })).dados;
+  assert.ok(b.codigo.cancelado);
+  assert.equal((await ativar(codigo)).status, 404);
+});
+
+test('painel: acha código pago pelo número do Pix ou pelo código, cancela e reativa', async () => {
+  const { pix, codigo } = await comprarPacote({ produto: 'pacote' });
+  // só o dono
+  assert.equal((await chamar('GET', `/admin/codigo?busca=${pix.id}`)).status, 401);
+  assert.equal((await chamar('POST', '/admin/codigo/cancelar', { corpo: { codigo } })).status, 401);
+
+  const porPix = (await chamar('GET', `/admin/codigo?busca=${pix.id}`, { token: ADMIN })).dados;
+  assert.equal(porPix.codigo.codigo, codigo);
+  assert.equal(porPix.codigo.plano, 'pacote');
+  assert.equal(porPix.codigo.cancelado, null);
+  assert.equal(porPix.pagamento.situacao, 'pago');
+  const porCodigo = (await chamar('GET', `/admin/codigo?busca=${codigo.toLowerCase().replace('-', ' ')}`, { token: ADMIN })).dados;
+  assert.equal(porCodigo.codigo.pagamento, String(pix.id));
+
+  const c = await chamar('POST', '/admin/codigo/cancelar', { token: ADMIN, corpo: { codigo } });
+  assert.equal(c.status, 200);
+  assert.ok(c.dados.cancelado);
+  assert.equal(c.dados.motivo, 'cancelado pelo dono');
+  assert.equal((await ativar(codigo)).status, 404);
+  // cancelar à mão não mexe na venda (dinheiro só volta pelo estorno no Mercado Pago)
+  const b = (await chamar('GET', `/admin/codigo?busca=${codigo}`, { token: ADMIN })).dados;
+  assert.equal(b.venda.estornado, null);
+
+  const re = await chamar('POST', '/admin/codigo/reativar', { token: ADMIN, corpo: { codigo } });
+  assert.equal(re.dados.cancelado, null);
+  assert.equal((await ativar(codigo)).status, 200);
+});
+
+test('painel: busca de vídeo avulso, código cortesia e buscas inválidas', async () => {
+  const pix = (await chamar('POST', '/pix', { corpo: { produto: 'video' } })).dados;
+  aprovar(pix.id);
+  const v = (await chamar('GET', `/admin/codigo?busca=${pix.id}`, { token: ADMIN })).dados;
+  assert.equal(v.codigo, null);
+  assert.equal(v.pagamento.produto, 'video');
+
+  const cort = (await cortesia({ obs: 'João', dias: 30, aparelhos: 1, videos: 3 })).dados;
+  const bc = (await chamar('GET', `/admin/codigo?busca=${cort.codigo}`, { token: ADMIN })).dados;
+  assert.equal(bc.codigo.cortesia, true);
+  assert.equal(bc.pagamento, null);
+  await chamar('POST', '/admin/codigo/cancelar', { token: ADMIN, corpo: { codigo: cort.codigo } });
+  assert.equal((await ativar(cort.codigo)).status, 404);
+
+  assert.equal((await chamar('GET', '/admin/codigo?busca=xyz', { token: ADMIN })).status, 400);
+  assert.equal((await chamar('GET', '/admin/codigo?busca=STRIKE-ZZZZZZ', { token: ADMIN })).status, 404);
+  assert.equal((await chamar('GET', '/admin/codigo?busca=999999', { token: ADMIN })).status, 404);
+  assert.equal((await chamar('POST', '/admin/codigo/cancelar', { token: ADMIN, corpo: { codigo: 'STRIKE-ZZZZZZ' } })).status, 404);
+});

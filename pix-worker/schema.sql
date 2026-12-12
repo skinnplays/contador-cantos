@@ -45,7 +45,9 @@ CREATE TABLE IF NOT EXISTS vendas (
   comissao_valor REAL NOT NULL,
   origem TEXT NOT NULL,                  -- cupom | link (só abriu o link) | direta (sem divulgador)
   em TEXT NOT NULL,                      -- ISO, horário do pagamento
-  dia TEXT NOT NULL                      -- AAAA-MM-DD (horário de Brasília)
+  dia TEXT NOT NULL,                     -- AAAA-MM-DD (horário de Brasília)
+  estornado TEXT                         -- ISO de quando o Mercado Pago avisou o estorno/contestação; NULL = vale
+  -- banco criado antes desta coluna: ALTER TABLE vendas ADD COLUMN estornado TEXT;
 );
 CREATE INDEX IF NOT EXISTS vendas_cupom_dia ON vendas (cupom, dia);
 CREATE INDEX IF NOT EXISTS vendas_dia ON vendas (dia);
