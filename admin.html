@@ -63,6 +63,23 @@
   </section>
 
   <section id="painel" hidden>
+    <h2>Vendas</h2>
+    <div class="card rolar">
+      <table>
+        <thead><tr>
+          <th>De onde veio</th><th class="n">Vendas 30d</th><th class="n">Vendido 30d</th><th class="n">Vendas total</th><th class="n">Vendido total</th>
+        </tr></thead>
+        <tbody id="origens"></tbody>
+      </table>
+      <p class="muted small" style="margin:8px 0 0"><b>Diretas</b>: a pessoa comprou sem cupom e sem link de divulgador. <b>Divulgadores</b>: com cupom ou pelo link (detalhe de cada um lá embaixo).
+        Valores antes da taxa do Pix e das comissões; vendas estornadas ficam de fora.</p>
+      <button class="btn ghost" id="verDiretas" type="button" style="margin-top:10px">Ver vendas diretas</button>
+      <div class="rolar" id="boxDiretas" hidden><table>
+        <thead><tr><th>Quando</th><th>Produto</th><th class="n">Valor</th><th>Pagamento MP</th></tr></thead>
+        <tbody id="vendasDiretas"></tbody>
+      </table></div>
+    </div>
+
     <h2>Planos (Strike Pro)</h2>
     <div class="card rolar">
       <table>
@@ -71,6 +88,7 @@
           <th class="n">Vendas 30d</th><th class="n">Vendido 30d</th><th class="n">Vendido total</th><th></th>
         </tr></thead>
         <tbody id="planos"></tbody>
+        <tfoot id="planosTotal"></tfoot>
       </table>
       <p class="erro" id="erroPlanos" role="status"></p>
       <p class="muted small" style="margin:4px 0 0">O preço vale para as próximas compras; quem já comprou fica com os dias e celulares que pagou.
@@ -233,6 +251,14 @@
         <td class="n">${v30.n}</td><td class="n">${reais(v30.valor)}</td><td class="n">${reais(vt.valor)}</td>
         <td><button class="btn ghost" data-salvar-plano="${p.id}">Salvar</button></td></tr>`;
     }).join('');
+    const n30 = Object.values(d.vendas30).reduce((s, x) => s + x.n, 0), nTudo = Object.values(d.vendasTudo).reduce((s, x) => s + x.n, 0);
+    $('planosTotal').innerHTML = `<tr style="font-weight:800"><td>Total</td><td></td><td></td><td></td><td></td>
+      <td class="n">${n30}</td><td class="n">${reais(t30)}</td><td class="n">${reais(tTudo)}</td><td></td></tr>`;
+    const o = d.origens || { direta: {}, divulgador: {} };
+    const linha = (nome, x, forte) => `<tr${forte ? ' style="font-weight:800"' : ''}><td>${nome}</td><td class="n">${x.n30 || 0}</td><td class="n">${reais(x.valor30 || 0)}</td><td class="n">${x.n || 0}</td><td class="n">${reais(x.valor || 0)}</td></tr>`;
+    const soma = (k) => (o.direta[k] || 0) + (o.divulgador[k] || 0);
+    $('origens').innerHTML = linha('Diretas (sem cupom)', o.direta) + linha('Divulgadores', o.divulgador)
+      + linha('Total', { n30: soma('n30'), valor30: soma('valor30'), n: soma('n'), valor: soma('valor') }, true);
     $('totaisPlanos').textContent = `Vendido nos últimos 30 dias: ${reais(t30)} · desde o início: ${reais(tTudo)} (antes da taxa do Pix e das comissões)`
       + (d.estornos?.n ? ` · estornados (fora das contas): ${d.estornos.n}, ${reais(d.estornos.valor)}` : '');
     previa();
@@ -434,6 +460,18 @@
       $('fSenha').value = '';
       await carregar();
     } catch (err) { $('erroParceiro').textContent = err.message; }
+  };
+
+  $('verDiretas').onclick = async () => {
+    const box = $('boxDiretas');
+    if (!box.hidden) { box.hidden = true; $('verDiretas').textContent = 'Ver vendas diretas'; return; }
+    try {
+      const d = await api('/admin/vendas?cupom=');
+      $('vendasDiretas').innerHTML = d.vendas.length ? d.vendas.map((v) => `<tr class="${v.estornado ? 'inativo' : ''}"><td>${dataHora(v.em)}</td>
+        <td>${esc(nomePlano(v.produto))}${v.estornado ? ' <span class="tag">estornada</span>' : ''}</td><td class="n">${reais(v.valor)}</td><td class="small muted">${esc(v.pagamento)}</td></tr>`).join('')
+        : '<tr><td colspan="4" class="muted">Nenhuma venda direta ainda.</td></tr>';
+      box.hidden = false; $('verDiretas').textContent = 'Esconder vendas diretas';
+    } catch (err) { $('vendasDiretas').innerHTML = ''; alert(err.message); }
   };
 
   async function verVendas(cupom) {

@@ -18,7 +18,7 @@
 //   GET  /admin/planos       planos (preço, dias, celulares, à venda ou não) e vendas de cada um
 //   POST /admin/plano        edita um plano {id, nome, preco, dias, aparelhos, ativo}
 //   POST /admin/repasse      registra um pagamento feito ao divulgador {cupom, valor, obs}
-//   GET  /admin/vendas?cupom=X  vendas de um divulgador
+//   GET  /admin/vendas?cupom=X  vendas de um divulgador (cupom vazio = vendas diretas, sem divulgador)
 //   POST /admin/cortesia     gera código grátis {obs, dias|null, aparelhos|null, videos|null} (null = sem limite)
 //   GET  /admin/cortesias    códigos cortesia com uso
 //   POST /admin/cortesia/cancelar  {codigo}
@@ -544,7 +544,14 @@ export default {
             const soma = async (filtro, ...args) => Object.fromEntries((await env.DB.prepare(`SELECT produto, COUNT(*) AS n, SUM(valor) AS valor, SUM(comissao_valor) AS comissao FROM vendas WHERE ${VALE} ${filtro} GROUP BY produto`).bind(...args).all()).results
               .map((x) => [x.produto, { n: x.n, valor: reais2(x.valor), comissao: reais2(x.comissao) }]));
             const est = await env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(valor), 0) AS valor FROM vendas WHERE estornado IS NOT NULL').first();
-            return json({ planos: await catalogo(env), vendas30: await soma('AND dia >= ?', de30), vendasTudo: await soma(''), estornos: { n: est.n, valor: reais2(est.valor) } });
+            // vendas diretas (sem cupom nem link de divulgador) × vendas que vieram de divulgador
+            const origens = { direta: { n30: 0, valor30: 0, n: 0, valor: 0 }, divulgador: { n30: 0, valor30: 0, n: 0, valor: 0 } };
+            for (const x of (await env.DB.prepare(`SELECT CASE WHEN cupom = '' THEN 'direta' ELSE 'divulgador' END AS o, COUNT(*) AS n, SUM(valor) AS valor,
+                SUM(CASE WHEN dia >= ? THEN 1 ELSE 0 END) AS n30, SUM(CASE WHEN dia >= ? THEN valor ELSE 0 END) AS valor30
+                FROM vendas WHERE ${VALE} GROUP BY o`).bind(de30, de30).all()).results) {
+              origens[x.o] = { n30: x.n30, valor30: reais2(x.valor30), n: x.n, valor: reais2(x.valor) };
+            }
+            return json({ planos: await catalogo(env), vendas30: await soma('AND dia >= ?', de30), vendasTudo: await soma(''), origens, estornos: { n: est.n, valor: reais2(est.valor) } });
           }
           if (rota('POST', '/admin/plano')) {
             const b = await corpo();

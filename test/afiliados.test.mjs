@@ -409,6 +409,14 @@ test('planos: admin vê vendas de cada plano, com e sem divulgador', async () =>
   const d = (await chamar('GET', '/admin/planos', { token: ADMIN })).dados;
   assert.deepEqual(d.vendas30.pacote, { n: 2, valor: 34.8, comissao: 4.47 });
   assert.deepEqual(d.vendasTudo.video, { n: 1, valor: 1, comissao: 0 });
+  // separado: diretas (sem cupom) × divulgador
+  const tot = d.origens.direta.valor + d.origens.divulgador.valor;
+  assert.equal(d.origens.direta.n, 2);
+  assert.equal(d.origens.direta.n30, 2);
+  assert.equal(d.origens.divulgador.n, 1);
+  assert.equal(Math.round(tot * 100), Math.round((34.8 + 1) * 100));
+  const diretas = (await chamar('GET', '/admin/vendas?cupom=', { token: ADMIN })).dados.vendas;
+  assert.deepEqual(diretas.map((x) => x.origem).sort(), ['direta', 'direta']);
   // a venda direta não aparece para o divulgador
   const p = (await chamar('GET', '/parceiro/painel', { token: await entrar() })).dados;
   assert.equal(p.vendas, 1);
