@@ -70,6 +70,10 @@
           <th>De onde veio</th><th class="n">Vendas 30d</th><th class="n">Vendido 30d</th><th class="n">Vendas total</th><th class="n">Vendido total</th>
         </tr></thead>
         <tbody id="origens"></tbody>
+        <thead><tr>
+          <th style="padding-top:18px">O que foi vendido</th><th class="n">Vendas 30d</th><th class="n">Vendido 30d</th><th class="n">Vendas total</th><th class="n">Vendido total</th>
+        </tr></thead>
+        <tbody id="tipos"></tbody>
       </table>
       <p class="muted small" style="margin:8px 0 0"><b>Diretas</b>: a pessoa comprou sem cupom e sem link de divulgador. <b>Divulgadores</b>: com cupom ou pelo link (detalhe de cada um lá embaixo).
         Valores antes da taxa do Pix e das comissões; vendas estornadas ficam de fora.</p>
@@ -259,6 +263,15 @@
     const soma = (k) => (o.direta[k] || 0) + (o.divulgador[k] || 0);
     $('origens').innerHTML = linha('Diretas (sem cupom)', o.direta) + linha('Divulgadores', o.divulgador)
       + linha('Total', { n30: soma('n30'), valor30: soma('valor30'), n: soma('n'), valor: soma('valor') }, true);
+    // por tipo: vídeo avulso × planos do Strike Pro (todos os outros)
+    const tipo = (avulso) => {
+      const t = { n30: 0, valor30: 0, n: 0, valor: 0 };
+      for (const [id, x] of Object.entries(d.vendas30)) if ((id === 'video') === avulso) { t.n30 += x.n; t.valor30 += x.valor; }
+      for (const [id, x] of Object.entries(d.vendasTudo)) if ((id === 'video') === avulso) { t.n += x.n; t.valor += x.valor; }
+      return t;
+    };
+    $('tipos').innerHTML = linha('Vídeos avulsos', tipo(true)) + linha('Strike Pro (planos)', tipo(false))
+      + linha('Total', { n30, valor30: t30, n: nTudo, valor: tTudo }, true);
     $('totaisPlanos').textContent = `Vendido nos últimos 30 dias: ${reais(t30)} · desde o início: ${reais(tTudo)} (antes da taxa do Pix e das comissões)`
       + (d.estornos?.n ? ` · estornados (fora das contas): ${d.estornos.n}, ${reais(d.estornos.valor)}` : '');
     previa();
