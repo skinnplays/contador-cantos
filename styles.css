@@ -192,6 +192,15 @@ button { font: inherit; color: inherit; touch-action: manipulation; }
   font-variant-numeric: tabular-nums; letter-spacing: -1px;
 }
 .timer-card.warn .timer { color: var(--warn); }
+/* piscada a cada toque: vermelho no +1, amarelo no −1 */
+.timer-card.tap-mais { animation: tap-mais-card .9s ease-out; }
+.timer-card.tap-mais .timer, .timer-card.tap-mais .status { animation: tap-mais-txt .9s ease-out; }
+.timer-card.tap-menos { animation: tap-menos-card .9s ease-out; }
+.timer-card.tap-menos .timer, .timer-card.tap-menos .status { animation: tap-menos-txt .9s ease-out; }
+@keyframes tap-mais-card { 0%, 55% { background: #ff2d2d; border-color: #ff2d2d; } }
+@keyframes tap-mais-txt { 0%, 55% { color: #fff; } }
+@keyframes tap-menos-card { 0%, 55% { background: #ffc400; border-color: #ffc400; } }
+@keyframes tap-menos-txt { 0%, 55% { color: #1a1300; } }
 .timer-card.done .timer { color: var(--muted); }
 .progress { height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; margin: 8px 0 6px; }
 .progress div { height: 100%; width: 0; background: var(--brand); transition: width .2s linear; }

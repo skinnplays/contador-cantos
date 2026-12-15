@@ -497,6 +497,7 @@ function plus() {
   next = L.addCanto(next, now);
   el.plus.classList.add('pressed');
   setTimeout(() => el.plus.classList.remove('pressed'), 90);
+  piscarTimer('mais');
   update(next);
   if (L.justReachedVisto(s)) announceVisto(L.vistos(s).at(-1));
   else { click(); tapFeedback(25); }
@@ -530,8 +531,19 @@ function minus() {
   if (s.events.length === 0) return;
   click(true);
   if (canVibrate) vibrate([15, 40, 15]); else tapFeedback();
+  piscarTimer('menos');
   update(L.removeCanto(s));
 }
+
+// Feedback visual de cada toque: o cronômetro pisca vermelho no +1 e amarelo no −1.
+// Recomeça a cada toque (tirar a classe, forçar o navegador a notar, pôr de novo).
+function piscarTimer(tipo) {
+  const c = el.timerCard;
+  c.classList.remove('tap-mais', 'tap-menos');
+  void c.offsetWidth;
+  c.classList.add(tipo === 'menos' ? 'tap-menos' : 'tap-mais');
+}
+el.timerCard.addEventListener('animationend', () => el.timerCard.classList.remove('tap-mais', 'tap-menos'));
 
 function startPause() {
   if (s.finished) return reset();
