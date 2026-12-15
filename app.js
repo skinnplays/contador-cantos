@@ -15,7 +15,7 @@ const el = {
   timerCard: $('timerCard'), total: $('total'), avg: $('avg'), forecast: $('forecast'),
   forecastLabel: $('forecastLabel'), avgCard: $('avgCard'), forecastCard: $('forecastCard'),
   minutes: $('minutes'), startPause: $('startPause'), reset: $('reset'),
-  minus: $('minus'), plus: $('plus'), confirm: $('confirm'),
+  anuncio: $('anuncio'), plus: $('plus'), confirm: $('confirm'),
   durations: [...document.querySelectorAll('.duration button[data-min]')], parcialBtn: $('parcialBtn'),
   vistoSteps: [...document.querySelectorAll('.visto-step button')],
   vistoList: $('vistoList'), toast: $('toast'), toastTitle: $('toastTitle'), toastText: $('toastText'),
@@ -571,11 +571,22 @@ function soltarCampo() {
   if (a && a.matches?.('input, textarea')) a.blur();
 }
 el.plus.addEventListener('pointerdown', (e) => { if (e.button === 0) { e.preventDefault(); soltarCampo(); plus(); } });
-el.minus.addEventListener('pointerdown', (e) => { if (e.button === 0) { e.preventDefault(); soltarCampo(); minus(); } });
 el.plus.addEventListener('click', flushTap);
-el.minus.addEventListener('click', flushTap);
 el.plus.addEventListener('contextmenu', (e) => e.preventDefault());
-el.minus.addEventListener('contextmenu', (e) => e.preventDefault());
+
+// Publicidade no lugar do −1 (o −1 da tela saiu: quem marca compensa deixando de marcar o
+// próximo canto; o −1 continua no teclado/controle Bluetooth e na câmera).
+// Só abre com o contador parado, para um toque na correria não tirar a pessoa da roda.
+const ANUNCIO = {
+  id: 'almeidas',
+  link: 'https://s.shopee.com.br/70MUDIdDVG', // link de afiliado da Shopee que leva à loja (vazio = não abre nada)
+};
+if (ANUNCIO.link) el.anuncio.href = ANUNCIO.link;
+el.anuncio.addEventListener('click', (e) => {
+  if (L.isRunning(s) || !ANUNCIO.link) { e.preventDefault(); return; }
+  track(`anuncio-${ANUNCIO.id}-clique`);
+});
+el.anuncio.addEventListener('contextmenu', (e) => e.preventDefault());
 el.startPause.addEventListener('click', startPause);
 el.reset.addEventListener('click', reset);
 el.durations.forEach((b) => b.addEventListener('click', () => update(L.setDuration(s, Number(b.dataset.min)))));
@@ -848,7 +859,10 @@ function render() {
   el.startPause.textContent = s.finished ? (s.parcial ? 'Nova parcial' : 'Nova roda') : running ? 'Pausar' : started ? 'Continuar' : 'Iniciar';
   el.forecastLabel.textContent = s.finished ? 'Resultado' : 'Previsão';
   el.plus.disabled = s.finished;
-  el.minus.disabled = s.events.length === 0;
+  // publicidade: clicável só com o contador parado (antes de iniciar, pausado ou no fim)
+  el.anuncio.classList.toggle('travado', running);
+  el.anuncio.setAttribute('aria-disabled', String(running));
+  el.anuncio.tabIndex = running ? -1 : 0;
   el.reset.disabled = !started;
   el.reset.hidden = s.finished;
   shareBtn.hidden = !s.finished || !!s.parcial;

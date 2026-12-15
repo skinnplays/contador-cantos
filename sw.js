@@ -1,9 +1,9 @@
 // Busca sempre a versão mais nova na internet. Sem sinal (ou se demorar mais de 4 s),
 // usa a cópia guardada, assim o app funciona offline e as atualizações chegam na hora.
-const CACHE = 'contador-cantos-v82';
+const CACHE = 'contador-cantos-v83';
 const ASSETS = [
   './', 'index.html', 'styles.css', 'app.js', 'logic.js', 'offers.js', 'share.js', 'tour.js', 'install-art.js', 'history.js', 'nuvem.js', 'count.js', 'camera.js', 'cobranca.js', 'videos-salvos.js', 'vendor/mediabunny.js', 'anton-latin.woff2', 'manifest.webmanifest',
-  'selo-96.png', 'selo-180.png', 'selo-192.png', 'selo-512.png', 'selo-maskable-512.png',
+  'selo-96.png', 'selo-180.png', 'selo-192.png', 'selo-512.png', 'selo-maskable-512.png', 'anuncio-almeidas.png',
 ];
 const TIMEOUT_MS = 4000;
 
