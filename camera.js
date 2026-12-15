@@ -494,9 +494,34 @@ function montar() {
   window.addEventListener('focus', mostrarPrevia);
 }
 
-function mensagem(t) {
+// acao (opcional): { texto, fn } vira um botão embaixo da mensagem
+function mensagem(t, acao) {
   q.msg.hidden = !t;
   q.msg.textContent = t || '';
+  if (t && acao) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'cam-msg-btn';
+    b.textContent = acao.texto;
+    b.addEventListener('click', acao.fn);
+    q.msg.append(document.createElement('br'), b);
+  }
+}
+
+// Sem microfone (ocupado por gravação de tela, ligação ou outro app): explica e deixa tentar de novo.
+const AVISO_SEM_SOM = 'Microfone ocupado ou indisponível: o vídeo vai sair sem som. '
+  + 'Desligue a gravação de tela, termine ligações e feche apps que usam o microfone (áudio do WhatsApp, Instagram…).';
+function avisarSemSom() {
+  mensagem(AVISO_SEM_SOM, {
+    texto: '🎤 Tentar de novo',
+    fn: async () => {
+      if (phase !== 'idle' || !root) return;
+      api.track('camera-som-tentou-de-novo');
+      pararCamera();
+      await ligarCamera();
+      if (!semSom) api.track('camera-som-voltou');
+    },
+  });
 }
 
 function mostrar(fase) {
@@ -633,9 +658,11 @@ async function ligarCamera() {
   const salva = lerPref(LENTE_KEY, '');
   const tentativas = [...(salva ? [salva] : []), null]
     .flatMap((id) => [{ video: restricoes(id, true), audio }, { video: restricoes(id, false), audio }])
-    .concat([{ video: restricoes(null, false) }]);
+    // microfone no modo padrão do celular (alguns iPhones recusam os filtros desligados), e por último sem som
+    .concat([{ video: restricoes(null, false), audio: true }, { video: restricoes(null, false) }]);
   stream = null;
   let erro = null;
+  let erroSom = '';
   for (const c of tentativas) {
     try {
       stream = await navigator.mediaDevices.getUserMedia(c);
@@ -643,9 +670,12 @@ async function ligarCamera() {
       break;
     } catch (err) {
       erro = err;
+      if (c.audio) erroSom = err?.name || 'Erro';
       if (err?.name === 'NotAllowedError' || err?.name === 'SecurityError') break;
     }
   }
+  // de que jeito o microfone falhou (NotReadableError = ocupado por outro app), para saber quantos passam por isso
+  if (stream && semSom) api.track(`camera-sem-som-${erroSom.replace(/[^A-Za-z]/g, '').slice(0, 30) || 'Erro'}`);
   if (!stream) {
     if (erro?.name === 'NotAllowedError' || erro?.name === 'SecurityError') {
       mensagem('Sem permissão para a câmera e o microfone. Libere nas configurações do navegador e tente de novo.');
@@ -663,7 +693,7 @@ async function ligarCamera() {
   video.setAttribute('playsinline', '');
   video.srcObject = new MediaStream(stream.getVideoTracks());
   try { await video.play(); } catch { /* alguns celulares tocam só depois do primeiro quadro */ }
-  mensagem(semSom ? 'Microfone indisponível: o vídeo vai sair sem som.' : '');
+  if (semSom) avisarSemSom(); else mensagem('');
   zoomEf = 1;
   congelado = null;
   prepararAjustes();
@@ -1497,6 +1527,7 @@ function comecarContagem() {
   api.setQuiet(true); // o clique do +1 não entra no som do vídeo
   contagemAte = Date.now() + CONTAGEM * 1000;
   mostrar('contagem');
+  if (semSom) mensagem(''); // o aviso já foi visto; não cobre a imagem enquanto grava
   api.track(`camera-gravar-${qual}-${horiz ? 'deitado' : 'empe'}`);
 }
 

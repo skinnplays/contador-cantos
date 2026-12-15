@@ -751,6 +751,13 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
 .cam-msg {
   position: absolute; top: 40%; left: 16px; right: 16px; z-index: 2; margin: 0; padding: 12px 14px;
   border-radius: 12px; background: rgba(0, 0, 0, .75); text-align: center; line-height: 1.4;
+  color: #fff; /* fundo sempre escuro: no tema claro o texto padrão sumia */
+}
+/* aviso com botão (microfone ocupado): no alto, acima do placar, para dar para ler e tocar */
+.cam-msg:has(.cam-msg-btn) { top: calc(64px + env(safe-area-inset-top)); z-index: 5; background: rgba(0, 0, 0, .88); }
+.cam-msg-btn {
+  margin-top: 10px; min-height: 44px; padding: 8px 18px; border-radius: 999px; border: 0;
+  background: #2bb39a; color: #062019; font: inherit; font-weight: 800;
 }
 .cam-setup, .cam-count { flex: none; align-self: stretch; margin: 10px 12px 12px; }
 .cam-setup {
