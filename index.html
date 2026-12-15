@@ -58,6 +58,8 @@
   <link rel="stylesheet" href="styles.css">
   <script type="module" src="app.js"></script>
   <!-- GoatCounter hospedado aqui mesmo (cópia revisada do count.v4.js oficial) -->
+  <!-- o link do resultado (?r=...) não vira uma "página" diferente no GoatCounter -->
+  <script>window.goatcounter = { path: function (p) { return p.replace(/([?&])r=[^&]*&?/, '$1').replace(/[?&]$/, ''); } };</script>
   <script data-goatcounter="https://contadorstrike.goatcounter.com/count" async src="count.js"></script>
   <!-- Notificações (OneSignal). O worker dele fica numa pasta própria para não
        conflitar com o sw.js do app, que cuida do funcionamento offline. -->
@@ -153,7 +155,7 @@
           aria-label="Trocar os botões de lugar com a grade de minutos" title="Trocar de lugar">⇅</button>
       </div>
       <div class="row count-row">
-        <a id="anuncio" class="btn anuncio" href="#" target="_blank" rel="noopener sponsored nofollow"
+        <a id="anuncio" class="btn anuncio" data-anuncio="almeidas" href="#" target="_blank" rel="noopener sponsored nofollow"
           aria-label="Publicidade: Pet Shop e Distribuidora Almeida's">
           <img src="anuncio-almeidas.png" alt="Pet Shop e Distribuidora Almeida's" width="360" height="360" draggable="false">
           <span class="anuncio-tag">Publicidade</span>
@@ -245,6 +247,21 @@
       <div class="row">
         <button value="close" class="btn ghost">Fechar</button>
         <a id="offerLink" class="btn primary offer-link" target="_blank" rel="noopener">Ver produto</a>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- resultado aberto por um link compartilhado (?r=...) -->
+  <dialog id="rodaLink" class="confirm offer roda-link" aria-labelledby="rlNome">
+    <form method="dialog">
+      <p class="offer-tag">🔥 Roda compartilhada</p>
+      <h2 id="rlNome" class="offer-name"></h2>
+      <p id="rlPlacar" class="roda-link-placar"></p>
+      <div id="rlMinutos" class="roda-link-minutos" role="img"></div>
+      <p id="rlQuando" class="roda-link-quando"></p>
+      <p class="roda-link-convite">Marque os cantos do seu pássaro em rodas de 10 e 15 minutos. Grátis e funciona sem internet.</p>
+      <div class="row">
+        <button value="close" id="rlContar" class="btn primary">Contar a minha roda</button>
       </div>
     </form>
   </dialog>

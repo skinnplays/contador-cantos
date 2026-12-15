@@ -177,7 +177,24 @@ export const PRODUCTS = [
 // (na ordem da lista); se já viu todos, o que foi visto há mais tempo.
 // `seen` = { [id]: horário em que foi mostrado }. Não usa nenhum dado pessoal.
 // `species`: espécie lembrada no celular ('' = ainda não escolhida → todos os produtos).
-export function pickOffer(durationMin, total, seen = {}, products = PRODUCTS, limits = LIMITS, species = '') {
+// Peso de cada produto no sorteio: quem leva mais gente para a loja aparece mais.
+// Feito com os cliques do GoatCounter de 25/11 a 15/12 (cliques ÷ vezes que apareceu):
+// 3 = acima de 4% · 2 = de 2% a 4% · 1 = pouco dado ainda (continua aparecendo para testar)
+// · 0,5 = aparece muito e quase ninguém clica. Produto sem peso = 1.
+export const PESOS = {
+  'dextrotonic-omniform': 3, // 4,1%
+  'nekton-booster': 3, // 4,7%
+  'selecao-coleiro': 3, // 7,1%
+  'nutribird-unikomplet': 2, // 3,2%
+  'racao-coleiro-almeidas': 2, // 3,3%
+  'oro-bath': 2, // 2,8%
+  'raff-patee-frutas': 1, // 1,3%
+  'nekton-e': 0.5, // 0,6% em 805 vezes
+};
+
+// Escolhe a sugestão: primeiro um produto que a pessoa ainda não viu; depois, sorteio pelo
+// peso, sem repetir o último que ela viu (quando há outro para mostrar).
+export function pickOffer(durationMin, total, seen = {}, products = PRODUCTS, limits = LIMITS, species = '', rand = Math.random, pesos = PESOS) {
   const tier = tierFor(durationMin, total, limits);
   if (!tier) return null;
   const byDuration = products.filter((p) => (!p.durations || p.durations.includes(durationMin))
@@ -185,7 +202,18 @@ export function pickOffer(durationMin, total, seen = {}, products = PRODUCTS, li
   const byTier = byDuration.filter((p) => !p.tiers || p.tiers.includes(tier));
   const eligible = byTier.length ? byTier : byDuration;
   if (eligible.length === 0) return null;
-  const unseen = eligible.find((p) => !seen[p.id]);
-  if (unseen) return unseen;
-  return eligible.reduce((a, b) => (seen[b.id] < seen[a.id] ? b : a));
+  const unseen = eligible.filter((p) => !seen[p.id]);
+  let pool = unseen;
+  if (!pool.length) {
+    const ultimo = eligible.reduce((a, b) => ((seen[b.id] || 0) > (seen[a.id] || 0) ? b : a));
+    pool = eligible.length > 1 ? eligible.filter((p) => p !== ultimo) : eligible;
+  }
+  return sortear(pool, (p) => pesos[p.id] ?? 1, rand);
+}
+
+function sortear(lista, peso, rand) {
+  const soma = lista.reduce((t, p) => t + peso(p), 0);
+  let r = rand() * soma;
+  for (const p of lista) { r -= peso(p); if (r < 0) return p; }
+  return lista[lista.length - 1];
 }

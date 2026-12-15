@@ -996,3 +996,14 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
 
 /* ?debug=1: informações do foco da câmera */
 .cam-debug { position: absolute; z-index: 6; top: calc(64px + env(safe-area-inset-top)); left: 8px; max-width: calc(100% - 16px); margin: 0; padding: 8px; border-radius: 8px; background: rgba(0, 0, 0, .8); color: #7CFC9A; font: 12px/1.35 ui-monospace, monospace; white-space: pre-wrap; pointer-events: none; }
+
+/* resultado aberto por link compartilhado (?r=...) */
+.roda-link .offer-name { margin-bottom: 4px; }
+.roda-link-placar { margin: 0 0 12px !important; font-size: 1.25rem; font-weight: 800; color: var(--accent); }
+.roda-link-minutos { display: flex; align-items: flex-end; gap: 3px; height: 120px; margin: 0 0 6px; }
+.rl-col { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 2px; }
+.rl-col i { display: block; width: 100%; min-height: 2px; border-radius: 3px 3px 0 0; background: var(--brand); }
+.rl-n { font-size: .62rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.rl-m { font-size: .55rem; color: var(--muted); }
+.roda-link-quando { margin: 0 0 10px !important; font-size: .8rem; color: var(--muted); }
+.roda-link-convite { font-size: .9rem; }

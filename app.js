@@ -3,6 +3,7 @@ import * as H from './history.js';
 import * as CB from './cobranca.js';
 import * as N from './nuvem.js';
 import { pickOffer, tierFor, SPECIES } from './offers.js';
+import * as R from './resultado.js';
 import { renderArt, renderHistoryCard, renderRoundCard, canvasToFile } from './share.js';
 import { ilu } from './install-art.js';
 import { startTour, tourSeen, isTourOpen } from './tour.js';
@@ -65,11 +66,18 @@ function save() {
   try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { /* sem armazenamento: segue só em memória */ }
 }
 
+// Exibição da publicidade: conta ao abrir o app e a cada roda iniciada (o GoatCounter junta
+// as repetições do mesmo uso, então o número é "usos com a marca na tela").
+function anuncioId() { return el.anuncio?.dataset.anuncio || 'anuncio'; }
+function contarAnuncio() { if (el.anuncio) track(`anuncio-${anuncioId()}-mostrou`); }
+
 function update(next) {
   if (next === s) return;
   // salva no histórico quando a roda acaba, ou quando o nome é digitado/corrigido depois de acabar
   const saveRound = !next.parcial && next.finished && (!s.finished || next.bird !== s.bird);
+  const comecou = !L.hasStarted(s) && L.hasStarted(next);
   s = next;
+  if (comecou) contarAnuncio(); // a marca fica na tela durante toda a roda
   save();
   if (saveRound) recordRound();
   render();
@@ -577,15 +585,16 @@ el.plus.addEventListener('contextmenu', (e) => e.preventDefault());
 // Publicidade no lugar do −1 (o −1 da tela saiu: quem marca compensa deixando de marcar o
 // próximo canto; o −1 continua no teclado/controle Bluetooth e na câmera).
 // Só abre com o contador parado, para um toque na correria não tirar a pessoa da roda.
+// O nome do anunciante (para o GoatCounter) fica no data-anuncio do index.html.
 const ANUNCIO = {
-  id: 'almeidas',
   link: 'https://s.shopee.com.br/70MUDIdDVG', // link de afiliado da Shopee que leva à loja (vazio = não abre nada)
 };
 if (ANUNCIO.link) el.anuncio.href = ANUNCIO.link;
 el.anuncio.addEventListener('click', (e) => {
   if (L.isRunning(s) || !ANUNCIO.link) { e.preventDefault(); return; }
-  track(`anuncio-${ANUNCIO.id}-clique`);
+  track(`anuncio-${anuncioId()}-clique`);
 });
+contarAnuncio(); // app aberto: a marca já está na tela
 el.anuncio.addEventListener('contextmenu', (e) => e.preventDefault());
 el.startPause.addEventListener('click', startPause);
 el.reset.addEventListener('click', reset);
@@ -1193,8 +1202,12 @@ function textoDaRoda(r) {
   const sp = currentSpecies();
   const dia = H.byDay(H.roundsByKey(hist, r.key), fmtDate).find((d) => d.rounds.includes(r));
   const placar = r.durationMin === 15 && dia?.dez != null ? nosDezQuinze(dia.dez, r.total) : `${r.total} cantos em ${r.durationMin} minutos`;
+  const link = R.linkDaRoda({
+    ave: r.bird, especie: sp, min: r.durationMin, porMinuto: r.perMinute || [],
+    dez: r.durationMin === 15 ? dia?.dez ?? null : null, total: r.total, quando: r.at,
+  });
   return [`🔥 ${sp ? sp + ' ' : ''}${r.bird}: ${placar}`, `📅 ${new Date(r.at).toLocaleDateString('pt-BR')} às ${fmtHora(r.at)}`,
-    RODAPE].join('\n');
+    `📊 Veja a roda minuto a minuto: ${link}`, 'Marcado com o Contador Strike'].join('\n');
 }
 function textoDoHistorico(rounds) {
   const sp = currentSpecies();
@@ -1477,7 +1490,11 @@ function shareText() {
     : quinze != null ? `${quinze} cantos em 15 minutos`
     : dez != null ? `${dez} cantos em 10 minutos`
     : `${s.events.length} cantos em ${s.durationMin} minutos`;
-  return `🔥 ${sp ? sp + ' ' : ''}${name}: ${placar}!\nMarcado com o Contador Strike: https://contadorstrike.app`;
+  const link = R.linkDaRoda({
+    ave: name, especie: sp, min: s.durationMin, porMinuto: L.perMinute(s),
+    dez: s.durationMin === 15 ? dez : null, total: quinze ?? dez ?? s.events.length, quando: Date.now(),
+  });
+  return `🔥 ${sp ? sp + ' ' : ''}${name}: ${placar}!\n📊 Veja a roda minuto a minuto: ${link}\nMarcado com o Contador Strike`;
 }
 function downloadFile(file) {
   const url = URL.createObjectURL(file);
@@ -1581,6 +1598,45 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     .then((reg) => reg.update())
     .catch(() => {});
 }
+
+// ---------- resultado aberto por link (?r=...) ----------
+// Quem recebe o link vê a roda do amigo minuto a minuto e o convite para contar a sua.
+// O ?r= sai do endereço na hora, para não reabrir ao recarregar nem ir junto se instalar.
+(function abrirRodaDoLink() {
+  let params;
+  try { params = new URLSearchParams(location.search); } catch { return; }
+  const cod = params.get('r');
+  if (cod == null) return;
+  params.delete('r');
+  const resto = params.toString();
+  try { history.replaceState(null, '', location.pathname + (resto ? `?${resto}` : '') + location.hash); } catch { /* ok */ }
+  const d = R.decodificar(cod);
+  if (!d) { track('resultado-link-invalido'); return; }
+  const dlg = $('rodaLink');
+  $('rlNome').textContent = `${d.especie ? d.especie + ' ' : ''}${d.ave || 'Pássaro'}`;
+  $('rlPlacar').textContent = R.placarTexto(d);
+  const max = Math.max(1, ...d.porMinuto);
+  const box = $('rlMinutos');
+  box.replaceChildren(...d.porMinuto.map((n, i) => {
+    const col = document.createElement('div');
+    col.className = 'rl-col';
+    const num = document.createElement('span');
+    num.className = 'rl-n';
+    num.textContent = n;
+    const bar = document.createElement('i');
+    bar.style.height = `${Math.round((n / max) * 100)}%`;
+    const lab = document.createElement('span');
+    lab.className = 'rl-m';
+    lab.textContent = `${i + 1}º`;
+    col.append(num, bar, lab);
+    return col;
+  }));
+  box.setAttribute('aria-label', `Cantos por minuto: ${d.porMinuto.join(', ')}`);
+  $('rlQuando').textContent = d.quando ? `Roda de ${new Date(d.quando).toLocaleDateString('pt-BR')} às ${fmtHora(d.quando)}` : '';
+  $('rlContar').addEventListener('click', () => track('resultado-link-contar'), { once: true });
+  dlg.showModal();
+  track('resultado-link-aberto');
+})();
 
 // ---------- guia de primeiro uso ----------
 $('help').addEventListener('click', () => startTour(track));
