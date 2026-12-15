@@ -619,6 +619,7 @@ export async function openCamera(appApi, opcoes = {}) {
   const lim = Number(lerPref(LIMITE_KEY, '10'));
   limiteMin = LIMITES.includes(lim) ? lim : 10;
   montar();
+  liberarGiro();
   q.bird.value = api.getSession().bird;
   q.owner.value = api.getOwner();
   try { const d = localStorage.getItem(LOGO_KEY); if (d) logoImg = await loadImg(d); } catch { /* sem armazenamento */ }
@@ -808,6 +809,18 @@ function pararCamera() {
   if (video) { video.srcObject = null; video = null; }
 }
 
+// O app instalado fica travado em pé (manifest "portrait"). Na câmera liberamos o giro
+// para dar para gravar com o celular deitado; ao sair, volta a travar em pé.
+// No navegador comum e no iPhone a trava não existe e a chamada só falha em silêncio.
+function liberarGiro() {
+  const o = screen.orientation;
+  if (!o?.lock) return;
+  o.lock('any').then(() => api.track('camera-giro-liberado'), (e) => api.track(`camera-giro-falhou-${e?.name || 'erro'}`));
+}
+function travarEmPe() {
+  try { screen.orientation?.unlock?.(); } catch { /* sem suporte */ }
+}
+
 function fechar() {
   if (phase === 'contagem' || phase === 'gravando' || phase === 'fim') {
     if (!confirm('Parar a gravação e descartar o vídeo?')) return;
@@ -823,6 +836,7 @@ function fechar() {
   window.removeEventListener('blur', esconderPrevia);
   window.removeEventListener('focus', mostrarPrevia);
   api.setQuiet(false);
+  travarEmPe();
   root.remove();
   root = null;
   phase = 'idle';
