@@ -832,6 +832,16 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
   100% { transform: translate(-50%, -160%) rotate(-28deg); }
 }
 .cam-pv.oculta .cam-pv-video { opacity: 0; }
+/* quem já pagou ou tem código ativo vê a prévia limpa (sem borrado, sem "PRÉVIA" e sem a faixa) */
+.cam-pv.limpa .cam-pv-video { filter: none; }
+.cam-pv.limpa .cam-pv-cover, .cam-pv.limpa .cam-pv-mark { display: none; }
+/* vídeo sem o placar: a prévia mostra como vai ficar */
+.cam-pv.sem-placar .cam-pv-hud, .cam-pv.sem-placar .cam-pv-cover { display: none; }
+.cam-hud-opc {
+  display: flex; align-items: center; gap: 10px; width: 100%; max-width: 420px; min-height: 44px;
+  padding: 6px 12px; border-radius: 12px; background: rgba(255, 255, 255, .06); color: #f1f7f5; font-size: .95rem; cursor: pointer;
+}
+.cam-hud-opc input { width: 22px; height: 22px; flex: none; accent-color: #2bb39a; }
 .cam-pv-info { margin: 0; text-align: center; color: var(--muted); font-size: .9rem; max-width: 420px; }
 .cam-previa .row { width: 100%; max-width: 420px; }
 .cam-pv-ctl { width: 100%; max-width: 420px; display: flex; flex-direction: column; align-items: center; gap: 8px; }

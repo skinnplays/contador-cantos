@@ -5,6 +5,8 @@
 //
 // Depois de gravar aparece a PRÉVIA, propositalmente ruim (borrada, com "PRÉVIA" passeando
 // e o placar coberto), para não servir se alguém gravar a tela. O vídeo limpo só sai ao aprovar.
+// Quem já pagou ou tem código ativo vê a prévia limpa. Na prévia a pessoa escolhe se o placar
+// vai por cima do vídeo final ou se o vídeo sai só com a imagem e o som.
 import * as L from './logic.js';
 import * as VS from './videos-salvos.js';
 import * as CB from './cobranca.js';
@@ -104,6 +106,7 @@ let arquivoPronto = null; // arquivo já liberado (vídeo todo ou trecho)
 let tipoArquivo = '';
 let recIni = 0;
 let pvDur = 0; // duração da prévia (s)
+let comPlacar = true; // placar, nome e logo desenhados no vídeo final (a pessoa escolhe na prévia)
 let corte = { ini: 0, fim: 0 }; // trecho escolhido (s)
 let exportando = null; // preparação do trecho em andamento
 let salvoId = null; // vídeo aberto da lista "para liberar depois"
@@ -266,6 +269,7 @@ function montar() {
       </div>
       <p class="cam-corte-info"></p>
       <p class="cam-pv-info"></p>
+      <label class="cam-hud-opc"><input type="checkbox" class="cam-hud-chk" checked> Placar e nome da ave por cima do vídeo</label>
       <div class="cam-pv-row">
         <button type="button" class="btn primary cam-approve">Liberar vídeo</button>
         <button type="button" class="btn ghost cam-editar" aria-expanded="false">✂ Escolher outro trecho</button>
@@ -346,7 +350,7 @@ function montar() {
     limite: $('.cam-limite'), limiteInfo: $('.cam-limite-info'), parar: $('.cam-parar'), janela: $('.cam-janela'), logo: $('.cam-logo'), logoDel: $('.cam-logo-del'), file: $('.cam-file'),
     qual: $('.cam-qual'), rec: $('.cam-rec'), count: $('.cam-count'), plus: $('.cam-plus'), minus: $('.cam-minus'),
     previa: $('.cam-previa'), pv: $('.cam-pv'), pvVideo: $('.cam-pv-video'), pvCover: $('.cam-pv-cover'), pvInfo: $('.cam-pv-info'),
-    discard: $('.cam-discard'), approve: $('.cam-approve'), pvRow: $('.cam-pv-row'), replay: $('.cam-pv-replay'),
+    discard: $('.cam-discard'), approve: $('.cam-approve'), pvRow: $('.cam-pv-row'), replay: $('.cam-pv-replay'), hudChk: $('.cam-hud-chk'),
     tl: $('.cam-tl'), tlPlay: $('.cam-tl-play'), tlBar: $('.cam-tl-bar'), tlTempo: $('.cam-tl-tempo'), tlSom: $('.cam-tl-som'),
     corte: $('.cam-corte'), marcaIni: $('.cam-ini'), marcaFim: $('.cam-fim'), corteInfo: $('.cam-corte-info'), todo: $('.cam-todo'),
     exportBox: $('.cam-export'), exportTxt: $('.cam-export-txt'), exportCancel: $('.cam-export-cancel'),
@@ -1577,6 +1581,8 @@ function gravacaoParou() {
   q.pvVideo.muted = false;
   const mb = Math.max(1, Math.round(blob.size / 1e6));
   pago = null; // cada gravação nova é uma cobrança nova
+  comPlacar = true; // cada vídeo começa com o placar; a pessoa tira se quiser
+  q.hudChk.checked = true;
   salvoId = null;
   autoId = null;
   ident = null;
@@ -1700,6 +1706,7 @@ function atualizarTimeline() {
     b.setAttribute('aria-checked', String(j === janela && mesmo));
   }
   q.janela.hidden = !algum;
+  estiloPrevia();
   q.depois.hidden = !(semInternet || !navigator.onLine) || !precisaLiberar() || !!salvoId || !!arquivoPronto || !!exportando || !q.pix.hidden || !q.lembrete.hidden;
   if (arquivoPronto) return;
   q.approve.textContent = CB.textoLiberar(precisaPagar(), precosSalvos()?.video, precisaLiberar() && passeLimitado() ? lerPasse().restam : null);
@@ -1731,6 +1738,13 @@ function ligarTimeline() {
   });
   q.tlBar.addEventListener('change', () => { arrastando = false; });
   const mudouCorte = () => { arquivoPronto = null; q.discard.textContent = APAGAR; atualizarTimeline(); };
+  // com ou sem o placar por cima: o arquivo pronto (se já havia) precisa ser gerado de novo
+  q.hudChk.addEventListener('change', () => {
+    comPlacar = q.hudChk.checked;
+    api.track(comPlacar ? 'camera-com-placar' : 'camera-sem-placar');
+    if (arquivoPronto) { arquivoPronto = null; q.editar.hidden = false; q.pvInfo.classList.remove('ok'); q.pvInfo.textContent = pago ? '' : textoCobranca(); }
+    atualizarTimeline();
+  });
   q.marcaIni.addEventListener('click', () => { corte.ini = Math.min(v.currentTime, Math.max(0, corte.fim - 1)); mudouCorte(); });
   q.marcaFim.addEventListener('click', () => { corte.fim = Math.max(v.currentTime, Math.min(pvDur, corte.ini + 1)); mudouCorte(); });
   q.todo.addEventListener('click', () => { corte = { ini: 0, fim: fimPadrao() }; mudouCorte(); });
@@ -1765,11 +1779,20 @@ function limparPrevia() {
   arquivoPronto = null;
 }
 
-// A prévia some quando o app perde o foco (troca de app, central de controle…).
+// Prévia protegida (borrada, "PRÉVIA" passando e placar coberto) só para quem ainda não pagou.
+// Quem pagou o vídeo ou tem código ativo (comprado ou cortesia com vídeos sobrando) vê limpa.
+// Sem o placar escolhido, a prévia também mostra o vídeo sem ele.
+function estiloPrevia() {
+  if (!q.pv) return;
+  q.pv.classList.toggle('limpa', !precisaPagar());
+  q.pv.classList.toggle('sem-placar', !comPlacar);
+}
+
+// A prévia protegida some quando o app perde o foco (troca de app, central de controle…).
 function esconderPrevia() {
   if (phase !== 'previa' || !q.pv) return;
   if (document.visibilityState === 'hidden' || !document.hasFocus()) {
-    q.pv.classList.add('oculta');
+    if (precisaPagar()) q.pv.classList.add('oculta');
     q.pvVideo.pause();
     // gerar o trecho depende da tela ligada: se sair do app, para
     if (exportando?.tela && document.visibilityState === 'hidden') exportando.cancelar('O app saiu da tela e o trecho parou. Toque em aprovar de novo e fique no app.');
@@ -2415,7 +2438,9 @@ async function exportarRapido(ini, fim, hardware) {
     placar.height = altura;
     const pg = placar.getContext('2d');
     let chave = '';
+    const placarOn = comPlacar; // escolha feita na prévia, na hora de salvar
     const pintar = (sample, t, final) => {
+      if (!placarOn) { if (sample) sample.draw(g, 0, 0, largura, altura); return; }
       const e = estadoTrecho(t, ini, fim, final);
       const k = `${e.chip}|${e.cantos}|${e.tempo}|${fmtAvg(e.media)}`;
       if (k !== chave) {
@@ -2445,14 +2470,16 @@ async function exportarRapido(ini, fim, hardware) {
           sample.close();
         }
       }
-      // segura o RESULTADO FINAL por alguns segundos sobre o último quadro
-      const ultimo = await sink.getSample(Math.max(ini, fim - 0.05));
-      const passo = 0.1;
-      for (let k = 0; k * passo < FIM_MS / 1000; k++) {
-        pintar(ultimo, fim, true);
-        await vsrc.add(total + k * passo, passo);
+      // segura o RESULTADO FINAL por alguns segundos sobre o último quadro (só com o placar)
+      if (placarOn) {
+        const ultimo = await sink.getSample(Math.max(ini, fim - 0.05));
+        const passo = 0.1;
+        for (let k = 0; k * passo < FIM_MS / 1000; k++) {
+          pintar(ultimo, fim, true);
+          await vsrc.add(total + k * passo, passo);
+        }
+        ultimo?.close();
       }
-      ultimo?.close();
       vsrc.close();
     })();
 
@@ -2538,9 +2565,12 @@ function cortar(ini, fim, ac) {
         const g = c.getContext('2d');
         // cada quadro: imagem limpa + placar do trecho (contando a partir do início marcado)
         let finalizando = 0;
+        const placarOn = comPlacar; // escolha feita na prévia, na hora de salvar
+        const segura = placarOn ? FIM_MS : 0; // sem placar não há resultado final para mostrar
         const pintar = () => {
           g.setTransform(1, 0, 0, 1, 0, 0);
           g.drawImage(v, 0, 0, c.width, c.height);
+          if (!placarOn) return;
           g.setTransform(c.width / W, 0, 0, c.height / H, 0, 0);
           desenharOverlay(g, estadoTrecho(v.currentTime, ini, fim, !!finalizando));
         };
@@ -2569,7 +2599,7 @@ function cortar(ini, fim, ac) {
           pintar();
           const feito = Math.min(v.currentTime - ini, total);
           q.exportTxt.textContent = `Preparando o vídeo… ${fmtS(feito)} de ${fmtS(total)}. Fique no app até terminar.`;
-          if (finalizando && performance.now() - finalizando >= FIM_MS) { if (rec.state === 'recording') rec.stop(); return; }
+          if (finalizando && performance.now() - finalizando >= segura) { if (rec.state === 'recording') rec.stop(); return; }
           requestAnimationFrame(quadro);
         };
         rec.start(1000);
@@ -2705,6 +2735,8 @@ async function abrirSalvo(id) {
   sessDur = v.sessDur;
   pvDur = v.pvDur;
   pago = v.pago || null;
+  comPlacar = true;
+  q.hudChk.checked = true;
   qual = QUALIDADES[v.qual] ? v.qual : qual;
   fpsRec = v.fps || 30;
   medidas(!!v.horiz);
