@@ -27,9 +27,22 @@ const el = {
 // Mede a área visível e passa para o CSS (--dvh). Remede quando a tela muda, quando o
 // app volta do segundo plano e algumas vezes logo após abrir, porque alguns Android
 // só informam a altura certa depois que as barras do sistema terminam de aparecer.
+// Celular no modo "Site para computador" do Chrome: a página é desenhada como se a tela
+// tivesse ~980px e o app fica espremido no meio. Aí aplicamos zoom para voltar ao
+// tamanho do celular (só em tela de toque pequena; PC e tablet ficam como estão).
+function zoomCelular() {
+  const toque = window.matchMedia?.('(pointer: coarse)').matches;
+  const tela = Math.min(screen.width, screen.height);
+  const larg = screen.width || 0;
+  if (!toque || !tela || tela >= 600 || !larg) return 1;
+  const z = window.innerWidth / larg;
+  return z > 1.3 ? z : 1;
+}
 function fitViewport() {
+  const z = zoomCelular();
+  document.documentElement.style.zoom = z > 1 ? String(z) : '';
   const h = window.innerHeight || document.documentElement.clientHeight;
-  if (h > 0) document.documentElement.style.setProperty('--dvh', `${h / 100}px`);
+  if (h > 0) document.documentElement.style.setProperty('--dvh', `${h / z / 100}px`);
 }
 fitViewport();
 for (const ev of ['resize', 'orientationchange', 'pageshow', 'focus']) window.addEventListener(ev, fitViewport);
