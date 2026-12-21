@@ -24,6 +24,7 @@
 //   POST /admin/cortesia/cancelar  {codigo}
 //   GET  /admin/codigo?busca=X  acha um código (pago ou cortesia) pelo código ou pelo número do Pix
 //   POST /admin/codigo/cancelar {codigo, motivo?}   POST /admin/codigo/reativar {codigo}
+//   POST /admin/codigo/liberar  {codigo}  esquece os celulares do código (cliente perdeu ou trocou de aparelho)
 //   Estorno ou contestação no Mercado Pago (aviso em /mp/aviso): cancela o código e tira a venda das contas.
 //   POST /passe/usar         gasta 1 vídeo de um código com limite {codigo, aparelho, video}
 //   POST /historico          histórico na nuvem (Strike Pro) {codigo, aparelho, anterior?, desde:{t,sig}, rodas:[{sig,roda}], apagadas:[sig]}
@@ -349,7 +350,7 @@ export function resumoCortesia(codigo, p) {
 
 /** Qualquer código (pago ou cortesia) na busca do painel do dono. */
 export const resumoCodigo = (codigo, p) => ({
-  codigo, ...resumoCortesia(codigo, p), cortesia: !!p.cortesia, plano: p.plano || '', pagamento: p.pagamento || '',
+  codigo, ...resumoCortesia(codigo, p), liberacoes: p.liberacoes || 0, cortesia: !!p.cortesia, plano: p.plano || '', pagamento: p.pagamento || '',
   motivo: p.motivo || '',
 });
 
@@ -666,6 +667,21 @@ export default {
               delete passe.cancelado; delete passe.motivo;
             }
             await env.PASSES.put(`passe:${codigo}`, JSON.stringify(passe));
+            return json({ ok: true, ...resumoCodigo(codigo, passe) });
+          }
+          // cliente perdeu ou trocou de celular: zera os aparelhos. Quem ainda usa entra de novo sozinho
+          // ao abrir o app. Validade, vídeos usados e histórico na nuvem não mudam.
+          if (rota('POST', '/admin/codigo/liberar')) {
+            const codigo = normalizarCodigo((await corpo()).codigo);
+            const passe = codigo && env.PASSES ? await env.PASSES.get(`passe:${codigo}`, 'json') : null;
+            if (!passe) return json({ erro: 'Código não encontrado.' }, 404);
+            if (passe.cancelado) return json({ erro: 'Este código está cancelado.' }, 409);
+            if (Date.parse(passe.expira) < Date.now()) return json({ erro: 'Este código já venceu.' }, 409);
+            if (passe.aparelhos.length) {
+              passe.aparelhos = [];
+              passe.liberacoes = (passe.liberacoes || 0) + 1;
+              await env.PASSES.put(`passe:${codigo}`, JSON.stringify(passe));
+            }
             return json({ ok: true, ...resumoCodigo(codigo, passe) });
           }
           return json({ erro: 'não encontrado' }, 404);

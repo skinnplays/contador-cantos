@@ -108,6 +108,12 @@ export function linkAjuda(pixId) {
   return `https://wa.me/${SUPORTE_ZAP}?text=${encodeURIComponent(linhas.join('\n'))}`;
 }
 
+/** Link "Perdi meu código": pede os dados que o dono usa para achar a compra no Mercado Pago. */
+export function linkPerdiCodigo() {
+  const linhas = ['Olá! Perdi meu código do Strike Pro (Contador Strike).', 'Nome de quem pagou: ', 'Data do pagamento: ', 'Vou mandar o comprovante do Pix aqui.'];
+  return `https://wa.me/${SUPORTE_ZAP}?text=${encodeURIComponent(linhas.join('\n'))}`;
+}
+
 // ---------- Pix em andamento (protege quem paga e o navegador fecha no app do banco) ----------
 // Antes de mandar a pessoa ao banco, o app guarda o vídeo no celular e anota o Pix aqui.
 // Ao voltar (mesmo se o navegador tiver fechado), confere o pagamento e libera.

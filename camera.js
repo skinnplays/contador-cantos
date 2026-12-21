@@ -307,6 +307,7 @@ function montar() {
               <input class="cam-cupom" type="text" placeholder="Digite aqui" autocapitalize="characters" autocomplete="off" maxlength="20" aria-label="Cupom de desconto ou código do pacote">
               <button type="button" class="btn ghost cam-cupom-ok">Usar</button>
             </div>
+            <a class="cam-pix-ajuda cam-perdi" href="${CB.linkPerdiCodigo()}" target="_blank" rel="noopener">Perdi meu código</a>
           </details>
         </div>
         <div class="cam-pix-pagar" hidden>
@@ -374,7 +375,8 @@ function montar() {
 
   q.close.addEventListener('click', fechar);
   // ajuda no pagamento: na hora do toque, põe o número do Pix em andamento na mensagem
-  $('.cam-pix-ajuda').addEventListener('click', (e) => {
+  $('.cam-perdi').addEventListener('click', () => api.track('camera-perdi-codigo'));
+  $('.cam-pix-ajuda:not(.cam-perdi)').addEventListener('click', (e) => {
     e.currentTarget.href = CB.linkAjuda(lerPendente()?.id);
     api.track('camera-pix-ajuda');
   });

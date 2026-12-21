@@ -142,6 +142,13 @@ test('linkAjuda: WhatsApp do dono com o número do Pix, sem a chave', async () =
   assert.doesNotMatch(CB.linkAjuda(undefined), /Pix%3A/);
 });
 
+test('linkPerdiCodigo: WhatsApp do dono pedindo nome, data e comprovante', async () => {
+  const CB = await import('../cobranca.js');
+  const u = new URL(CB.linkPerdiCodigo());
+  assert.equal(u.origin + u.pathname, 'https://wa.me/5511989406508');
+  assert.match(u.searchParams.get('text'), /Perdi meu código[\s\S]*Nome[\s\S]*Data[\s\S]*comprovante/);
+});
+
 test('histórico completo: qualquer código dentro da validade libera (até o de vídeos contados já esgotado)', async () => {
   const { liberaHistorico } = await import('../cobranca.js');
   const agora = Date.parse('2026-12-12T12:00:00Z');

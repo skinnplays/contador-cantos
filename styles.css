@@ -906,6 +906,7 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
 .cam-pix .btn { width: 100%; padding: 12px; }
 .cam-pix-st { margin: 0; color: #f1f7f5; font-weight: 700; min-height: 1.3em; }
 .cam-pix-ajuda { color: #8fe3b0; font-weight: 700; font-size: .95rem; text-align: center; text-decoration: underline; padding: 8px 4px; }
+.cam-perdi { display: block; }
 /* planos: pacote 30 dias / só este vídeo, cupom e "já tenho código" */
 .cam-pix-planos, .cam-pix-pagar, .cam-pix-feito { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .cam-pix-planos[hidden], .cam-pix-pagar[hidden], .cam-pix-feito[hidden], .cam-pix-cancelar[hidden] { display: none; }
@@ -936,7 +937,7 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
 .cam-loja { width: 100%; padding: 10px; font-size: .95rem; margin-top: 8px; border-color: var(--accent, #f2c14e); color: var(--accent, #f2c14e); }
 .cam-loja-info { margin: 8px 0 0; text-align: center; font-size: .9rem; font-weight: 600; color: var(--brand, #2bb39a); }
 .cam-loja[hidden], .cam-loja-info[hidden], .cam-plano[hidden] { display: none; }
-.cam-previa.loja .cam-pv { display: none; }
+.cam-previa.loja .cam-pv, .cam-previa.loja .cam-hud-opc { display: none; }
 .cam-previa.loja { justify-content: center; }
 .cam-videos[hidden], .cam-depois[hidden], .cam-lembrete[hidden], .cam-lista[hidden] { display: none; }
 .cam-depois { width: 100%; padding: 10px; font-size: .95rem; }

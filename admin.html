@@ -129,7 +129,7 @@
       </table></div>
     </form>
 
-    <h2>Achar ou cancelar um código</h2>
+    <h2>Achar, liberar ou cancelar um código</h2>
     <form id="formBusca" class="card">
       <div class="linha">
         <div style="flex:2 1 260px"><label for="bBusca">Código ou número do Pix</label>
@@ -139,6 +139,7 @@
       <p class="erro" id="erroBusca" role="status"></p>
       <div id="achado" hidden style="margin-top:6px"></div>
       <p class="muted small" style="margin:10px 0 0">O número do Pix aparece na mensagem de WhatsApp que o cliente manda pelo botão de ajuda e no Mercado Pago.
+        <b>Cliente perdeu ou trocou de celular?</b> Ache o código e toque em Liberar celulares: as vagas ficam livres e o histórico na nuvem continua lá.
         <b>Estornou no Mercado Pago?</b> O código daquela compra é cancelado sozinho e a venda sai das contas e da comissão do divulgador.
         O cancelamento vale na próxima vez que o celular abrir o app com internet. Vídeo avulso já liberado fica com o cliente.</p>
     </form>
@@ -367,7 +368,8 @@
       const sit = c.cancelado ? `<b style="color:var(--bad)">cancelado</b> em ${dataHora(c.cancelado)}${c.motivo ? ` (${esc(c.motivo)})` : ''}`
         : c.vencido ? 'vencido' : '<b class="ok">ativo</b>';
       linhas.push(`Código <b class="gold">${esc(c.codigo)}</b> · ${c.cortesia ? `cortesia (${esc(c.obs)})` : esc(nomePlano(c.plano))} · vale até ${c.nuncaVence ? 'nunca vence' : dia(c.expira)}
-        · ${c.celulares} de ${c.maxCelulares == null ? '∞' : c.maxCelulares} celulares · ${sit}`);
+        · ${c.celulares} de ${c.maxCelulares == null ? '∞' : c.maxCelulares} celulares${c.liberacoes ? ` · celulares liberados ${c.liberacoes}×` : ''} · ${sit}`);
+      if (!c.cancelado && !c.vencido && c.celulares > 0) linhas.push(`<button type="button" class="btn ghost" data-liberar="${esc(c.codigo)}">Liberar celulares</button>`);
       linhas.push(c.cancelado
         ? `<button type="button" class="btn ghost" data-reativar="${esc(c.codigo)}">Reativar código</button>`
         : `<button type="button" class="btn" style="background:var(--bad)" data-cancelar-cod="${esc(c.codigo)}">Cancelar código</button>`);
@@ -385,6 +387,18 @@
   }
   $('formBusca').onsubmit = (e) => { e.preventDefault(); buscar($('bBusca').value.trim()); };
   $('achado').onclick = async (e) => {
+    const lib = e.target.closest('[data-liberar]');
+    if (lib) {
+      const cod = lib.dataset.liberar;
+      if (!confirm(`Liberar os celulares do código ${cod}?\n\nQuem ainda usa o código entra de novo sozinho ao abrir o app com internet. O histórico na nuvem não muda.`)) return;
+      lib.disabled = true;
+      try {
+        const c = await api('/admin/codigo/liberar', { codigo: cod });
+        mostrarAchado({ ...achado, codigo: c });
+        $('erroBusca').innerHTML = `<span class="ok">✓ Celulares liberados. Em até 1 minuto o cliente já pode entrar com o código ${esc(cod)}.</span>`;
+      } catch (err) { $('erroBusca').textContent = err.message; lib.disabled = false; }
+      return;
+    }
     const can = e.target.closest('[data-cancelar-cod]');
     const rea = e.target.closest('[data-reativar]');
     if (!can && !rea) return;

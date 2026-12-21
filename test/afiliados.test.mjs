@@ -642,6 +642,33 @@ test('painel: acha código pago pelo número do Pix ou pelo código, cancela e r
   assert.equal((await ativar(codigo)).status, 200);
 });
 
+test('painel: liberar celulares abre as vagas do código sem mexer no resto', async () => {
+  const { codigo } = await comprarPacote({ produto: 'pacote' });
+  const usar = (aparelho) => chamar('POST', '/passe', { corpo: { codigo, aparelho } });
+  const buscar = async () => (await chamar('GET', `/admin/codigo?busca=${codigo}`, { token: ADMIN })).dados.codigo;
+  const liberar = (token) => chamar('POST', '/admin/codigo/liberar', { token, corpo: { codigo } });
+  for (const a of ['celular-perdido-01', 'celular-perdido-02', 'celular-perdido-03']) await usar(a);
+  assert.equal((await usar('celular-novo-0001')).status, 409); // lotado
+  const antes = await buscar();
+  assert.equal(antes.celulares, 2);
+
+  assert.equal((await liberar()).status, 401); // só o dono
+  const r = await liberar(ADMIN);
+  assert.equal(r.status, 200);
+  assert.equal(r.dados.celulares, 0);
+  assert.equal(r.dados.liberacoes, 1);
+  assert.equal(r.dados.expira, antes.expira);
+  assert.equal((await liberar(ADMIN)).dados.liberacoes, 1); // já vazio: não conta de novo
+
+  assert.equal((await usar('celular-novo-0001')).status, 200);
+  assert.equal((await usar('celular-novo-0002')).status, 200);
+  assert.equal((await usar('celular-novo-0003')).status, 409); // o limite continua valendo
+
+  await chamar('POST', '/admin/codigo/cancelar', { token: ADMIN, corpo: { codigo } });
+  assert.equal((await liberar(ADMIN)).status, 409);
+  assert.equal((await chamar('POST', '/admin/codigo/liberar', { token: ADMIN, corpo: { codigo: 'STRIKE-ZZZZZZ' } })).status, 404);
+});
+
 test('painel: busca de vídeo avulso, código cortesia e buscas inválidas', async () => {
   const pix = (await chamar('POST', '/pix', { corpo: { produto: 'video' } })).dados;
   aprovar(pix.id);
