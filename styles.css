@@ -207,7 +207,8 @@ button { font: inherit; color: inherit; touch-action: manipulation; }
 .status { font-size: .85rem; color: var(--muted); min-height: 1.2em; }
 .timer-card.done .status { color: var(--accent); font-weight: 700; }
 
-.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+/* o quadro em destaque é o de cantos: é o que quem olha de longe precisa ver primeiro */
+.stats { display: grid; grid-template-columns: 1.5fr 1fr 1fr; gap: 8px; }
 .stat {
   background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
   padding: 8px 6px; text-align: center; display: flex; flex-direction: column; gap: 2px;
@@ -218,10 +219,8 @@ button { font: inherit; color: inherit; touch-action: manipulation; }
 .stat.accent .label, .stat.accent strong { color: var(--accent-ink); }
 .stat .hint { display: none; font-size: .66rem; color: var(--muted); }
 .stat.provisional strong { color: var(--muted); }
-.stat.accent.provisional { background: var(--surface); border: 1px dashed var(--accent); }
-.stat.accent.provisional .label { color: var(--muted); }
-.stat.accent.provisional strong { color: var(--muted); }
-.stat.accent.provisional .hint { display: block; }
+#forecastCard.provisional { border-style: dashed; }
+#forecastCard.provisional .hint { display: block; }
 
 .vistos { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .visto-step {
@@ -395,7 +394,8 @@ html, body { height: 100%; overflow: hidden; }
 .timer { font-size: clamp(2.3rem, min(19vw, calc(8.6 * var(--dvh))), 5.5rem); }
 .progress { margin: clamp(3px, calc(.9 * var(--dvh)), 8px) 0 clamp(2px, calc(.7 * var(--dvh)), 6px); }
 .stat { padding: clamp(3px, calc(.9 * var(--dvh)), 8px) 6px; gap: 0; }
-.stat strong { font-size: clamp(1.2rem, calc(4 * var(--dvh)), 1.9rem); }
+.stat strong { font-size: clamp(1.1rem, calc(3.4 * var(--dvh)), 1.6rem); }
+.stat.accent strong { font-size: clamp(1.7rem, calc(5.8 * var(--dvh)), 2.9rem); font-weight: 800; line-height: 1; }
 .visto-step button { padding-block: clamp(4px, calc(.9 * var(--dvh)), 7px); }
 .vchip { padding-block: clamp(4px, calc(.9 * var(--dvh)), 8px); }
 .cell { padding: clamp(1px, calc(.45 * var(--dvh)), 4px) 0 clamp(2px, calc(.55 * var(--dvh)), 5px); }
@@ -461,6 +461,7 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
   }
   .timer { font-size: clamp(2rem, calc(11 * var(--dvh)), 3.4rem); }
   .stat strong { font-size: clamp(1.1rem, calc(6 * var(--dvh)), 1.6rem); }
+  .stat.accent strong { font-size: clamp(1.5rem, calc(7.5 * var(--dvh)), 2.4rem); }
   .cell .m { font-size: .58rem; }
   .cell .c { font-size: clamp(.8rem, calc(3.6 * var(--dvh)), 1rem); }
   .plus-big { font-size: clamp(2.6rem, calc(16 * var(--dvh)), 4.5rem); }

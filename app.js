@@ -599,8 +599,11 @@ el.plus.addEventListener('contextmenu', (e) => e.preventDefault());
 // próximo canto; o −1 continua no teclado/controle Bluetooth e na câmera).
 // Só abre com o contador parado, para um toque na correria não tirar a pessoa da roda.
 // O nome do anunciante (para o GoatCounter) fica no data-anuncio do index.html.
+// Sem anunciante: banner "Anuncie aqui", que abre o WhatsApp do dono. Com anunciante: trocar o link
+// aqui e, no index.html, a imagem, os textos, rel="sponsored" e a etiqueta <span class="anuncio-tag">Publicidade</span>.
+// Anterior: Almeida's (anuncio-almeidas.png, https://s.shopee.com.br/70MUDIdDVG).
 const ANUNCIO = {
-  link: 'https://s.shopee.com.br/70MUDIdDVG', // link de afiliado da Shopee que leva à loja (vazio = não abre nada)
+  link: `https://wa.me/${CB.SUPORTE_ZAP}?text=${encodeURIComponent('Olá! Quero anunciar no app Contador Strike. Como funciona?')}`, // vazio = não abre nada
 };
 if (ANUNCIO.link) el.anuncio.href = ANUNCIO.link;
 el.anuncio.addEventListener('click', (e) => {

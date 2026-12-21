@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 230" width="200" height="230" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" text-anchor="middle">
+  <rect x="4" y="4" width="192" height="222" rx="24" fill="#0b2b28" stroke="#2bb39a" stroke-width="5" stroke-dasharray="14 9"/>
+  <g transform="translate(0 -14) rotate(-10 100 78)">
+    <path d="M58 64h24l48-26v80l-48-26H58a10 10 0 0 1-10-10v-8a10 10 0 0 1 10-10z" fill="#2bb39a"/>
+    <path d="M64 94h18l7 28H72z" fill="#1f8f7b"/>
+    <path d="M144 60l14-9M147 78h17M144 96l14 9" stroke="#f2c14e" stroke-width="7" stroke-linecap="round"/>
+  </g>
+  <text x="100" y="158" font-size="40" font-weight="900" fill="#fff" textLength="168" lengthAdjust="spacingAndGlyphs">ANUNCIE</text>
+  <text x="100" y="206" font-size="50" font-weight="900" fill="#fff" textLength="126" lengthAdjust="spacingAndGlyphs">AQUI</text>
+</svg>
