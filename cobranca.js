@@ -27,6 +27,18 @@ export function normCupom(txt) {
   return /^[A-Z0-9_-]{2,20}$/.test(s) ? s : '';
 }
 
+/**
+ * Link de divulgador aberto agora, guardando em `antes` até 3 links anteriores. O cupom do próprio app
+ * (0% de comissão, ex.: o da notificação) não tira a venda de quem trouxe a pessoa: o servidor decide.
+ */
+export function novoRef(anterior, cupom, agora = Date.now()) {
+  const vistos = new Set([cupom]);
+  const antes = [anterior, ...(Array.isArray(anterior?.antes) ? anterior.antes : [])]
+    .filter((x) => x && typeof x.cupom === 'string' && Number.isFinite(x.em) && !vistos.has(x.cupom) && vistos.add(x.cupom))
+    .slice(0, 3).map((x) => ({ cupom: x.cupom, em: x.em }));
+  return { cupom, em: agora, ...(antes.length ? { antes } : {}) };
+}
+
 /** O que fazer com ?pix= no endereço: 'limpar', 'salvar' (só em host de teste) ou nada (null). */
 export function pedidoPixTeste(hostname, param) {
   if (param === '0') return 'limpar';

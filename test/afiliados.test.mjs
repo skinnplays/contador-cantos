@@ -285,6 +285,34 @@ test('cupom digitado com acento: dá o desconto, conta a venda e serve no login'
   assert.equal((await chamar('POST', '/parceiro/entrar', { corpo: { cupom: 'xará', senha: 'senha-boa-123' } })).status, 200);
 });
 
+test('cupom do próprio app (0%): dá o desconto e a venda continua de quem trouxe a pessoa', async () => {
+  await criarParceiro();
+  await criarParceiro({ cupom: 'OUTRO', nome: 'Outro', comissao: 40, desconto: 20, senha: 'segredo2' });
+  await criarParceiro({ cupom: 'PASSARO', nome: 'cupom app', comissao: 0, desconto: 20, senha: 'segredo3' });
+  const agora = Date.now(), dia = 86_400_000;
+  const comprar = async (cupom, ref, produto = 'pacote') => {
+    const pix = (await chamar('POST', '/pix', { corpo: { produto, cupom, ref } })).dados;
+    aprovar(pix.id);
+    await chamar('GET', `/pix/${pix.id}?k=${pix.chave}`);
+    const v = env.DB.raw.prepare('SELECT cupom, valor, comissao_valor AS c, origem FROM vendas WHERE pagamento = ?').get(pix.id);
+    return [v.cupom, v.valor, v.c, v.origem];
+  };
+  const veio = { cupom: 'ARQUEIRO', em: agora - 5 * dia };
+  const notif = { cupom: 'PASSARO', em: agora, antes: [veio] };
+  assert.deepEqual(await comprar('PASSARO', notif), ['ARQUEIRO', 15.9, 4.77, 'link']);
+  assert.deepEqual(await comprar('PASSARO', veio), ['ARQUEIRO', 15.9, 4.77, 'link']); // digitou o cupom
+  assert.deepEqual(await comprar('', notif, 'video'), ['ARQUEIRO', 1, 0.3, 'link']);
+  // cupom de outro divulgador continua vencendo o link
+  assert.deepEqual(await comprar('OUTRO', notif), ['OUTRO', 15.9, 6.36, 'cupom']);
+  // ninguém trouxe, ou faz mais de 30 dias: fica no cupom do app, sem comissão
+  assert.deepEqual(await comprar('PASSARO', { cupom: 'PASSARO', em: agora }), ['PASSARO', 15.9, 0, 'cupom']);
+  assert.deepEqual(await comprar('PASSARO', { cupom: 'PASSARO', em: agora, antes: [{ cupom: 'ARQUEIRO', em: agora - 31 * dia }] }), ['PASSARO', 15.9, 0, 'cupom']);
+  assert.deepEqual(await comprar('PASSARO', { cupom: 'PASSARO', em: agora, antes: 'lixo' }), ['PASSARO', 15.9, 0, 'cupom']);
+  // divulgador desativado não recebe
+  await criarParceiro({ ativo: false });
+  assert.deepEqual(await comprar('PASSARO', notif), ['PASSARO', 15.9, 0, 'cupom']);
+});
+
 test('venda pelo link (sem cupom): vídeo avulso conta para quem divulgou', async () => {
   await criarParceiro();
   const pix = (await chamar('POST', '/pix', { corpo: { produto: 'video', ref: { cupom: 'ARQUEIRO', em: Date.now() - 86_400_000 } } })).dados;

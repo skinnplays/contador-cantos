@@ -121,6 +121,19 @@ export function precos(env, cupomPedido, parceiro, planos = montarPlanos(env)) {
   return { video: achar('video').preco, pacoteCheio: achar('pacote').cheio, pacote: achar('pacote').preco, cupom, desconto: desc, planos: lista };
 }
 
+/** cupom do próprio app: cadastrado com 0% de comissão */
+const ehDaCasa = (p) => !(Number(p?.comissao) > 0);
+
+/** O divulgador (com comissão) do link mais recente ainda dentro do prazo, entre o atual e os anteriores. */
+async function quemTrouxe(env, ref) {
+  for (const x of [ref, ...(Array.isArray(ref?.antes) ? ref.antes.slice(0, 3) : [])]) {
+    const q = atribuir('', x);
+    const dono = q && await parceiroAtivo(env, q.cupom);
+    if (dono && !ehDaCasa(dono)) return { cupom: dono.cupom, origem: 'link' };
+  }
+  return null;
+}
+
 /**
  * De quem é a venda: o cupom aplicado na compra vale primeiro; senão o link aberto neste
  * celular nos últimos 30 dias. Devolve {cupom, origem} ou null.
@@ -815,11 +828,13 @@ export default {
         const produto = plano.id;
         const valor = plano.preco;
         // de quem é a venda: cupom válido de divulgador, senão o link aberto nos últimos 30 dias
+        // cupom do próprio app (0% de comissão): dá o desconto, mas a venda continua de quem trouxe a pessoa
         let quem = atribuir(parceiro ? pedido : '', b.ref);
         if (quem?.origem === 'link') {
           const dono = await parceiroAtivo(env, quem.cupom);
-          quem = dono ? { ...quem, cupom: dono.cupom } : null;
-        }
+          quem = dono ? { ...quem, cupom: dono.cupom, casa: ehDaCasa(dono) } : null;
+        } else if (quem) quem.casa = ehDaCasa(parceiro);
+        if (quem?.casa) quem = (await quemTrouxe(env, b.ref)) || quem;
         const expira = new Date(Date.now() + VALIDADE_MIN * 60_000);
         // chave só do celular que gerou o Pix: sem ela, ninguém consulta este pagamento (nem pega o código)
         const chave = b64url(crypto.getRandomValues(new Uint8Array(18)));

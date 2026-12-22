@@ -159,6 +159,18 @@ test('histórico completo: qualquer código dentro da validade libera (até o de
   assert.equal(liberaHistorico(null, agora), false);
 });
 
+test('link de divulgador: guarda os anteriores (até 3, sem repetir)', async () => {
+  const { novoRef } = await import('../cobranca.js');
+  assert.deepEqual(novoRef(null, 'VIDRO', 1), { cupom: 'VIDRO', em: 1 });
+  let r = novoRef({ cupom: 'VIDRO', em: 1 }, 'PASSARO', 2);
+  assert.deepEqual(r, { cupom: 'PASSARO', em: 2, antes: [{ cupom: 'VIDRO', em: 1 }] });
+  r = novoRef(r, 'PASSARO', 3); // tocou na notificação de novo: não perde quem trouxe
+  assert.deepEqual(r, { cupom: 'PASSARO', em: 3, antes: [{ cupom: 'VIDRO', em: 1 }] });
+  for (const [i, c] of ['A1', 'B1', 'C1', 'D1'].entries()) r = novoRef(r, c, 10 + i);
+  assert.deepEqual(r.antes.map((x) => x.cupom), ['C1', 'B1', 'A1']);
+  assert.deepEqual(novoRef({ cupom: 5, antes: 'x' }, 'VIDRO', 4), { cupom: 'VIDRO', em: 4 });
+});
+
 test('cupom do link: com ou sem acento dá no mesmo, igual ao servidor', async () => {
   const { normCupom } = await import('../cobranca.js');
   const servidor = (await import('../pix-worker/worker.js')).normCupom;

@@ -663,7 +663,9 @@ parcialDlg.addEventListener('close', () => {
   if (!cupom) return;
   let aparelho = '';
   try {
-    localStorage.setItem('contador-cantos.ref', JSON.stringify({ cupom, em: Date.now() }));
+    let anterior = null;
+    try { anterior = JSON.parse(localStorage.getItem('contador-cantos.ref') || 'null'); } catch { /* estragado: começa de novo */ }
+    localStorage.setItem('contador-cantos.ref', JSON.stringify(CB.novoRef(anterior, cupom)));
     localStorage.setItem('contador-cantos.cupom', cupom);
     aparelho = localStorage.getItem('contador-cantos.aparelho') || '';
     if (!aparelho) {
@@ -1654,13 +1656,28 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   track('resultado-link-aberto');
 })();
 
+// ---------- link da compra do Pro (?pro=1, usado nas notificações) ----------
+// Abre direto a tela com o que vem no Pro e o preço. Não interrompe uma roda em andamento nem um Pix
+// pela metade; quem já tem o Pro vai para o histórico. O ?pro= sai do endereço para não reabrir ao recarregar.
+(function abrirProDoLink() {
+  let params;
+  try { params = new URLSearchParams(location.search); } catch { return; }
+  if (params.get('pro') !== '1') return;
+  params.delete('pro');
+  const resto = params.toString();
+  try { history.replaceState(null, '', location.pathname + (resto ? `?${resto}` : '') + location.hash); } catch { /* ok */ }
+  track('link-pro');
+  if (pixPendente || L.isRunning(s)) return;
+  if (proHistorico()) openBirdList(true); else abrirCamera({ loja: true });
+})();
+
 // ---------- guia de primeiro uso ----------
 $('help').addEventListener('click', () => startTour(track));
 // Abre sozinho só para quem nunca viu e não tem roda em andamento.
 if (!tourSeen() && !L.hasStarted(s)) {
   setTimeout(() => {
     const anyOpen = [...document.querySelectorAll('dialog')].some((d) => d.open);
-    if (!anyOpen && !isTourOpen() && !L.hasStarted(s)) startTour(track);
+    if (!anyOpen && !camAberta && !isTourOpen() && !L.hasStarted(s)) startTour(track);
   }, 700);
 }
 

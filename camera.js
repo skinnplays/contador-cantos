@@ -297,6 +297,18 @@ function montar() {
       </div>
       <div class="cam-pix" hidden>
         <div class="cam-pix-planos">
+          <div class="cam-pro-lista">
+            <p class="cam-pro-tit">⭐ Strike Pro</p>
+            <ul>
+              <li><b>Vídeos à vontade</b> da parcial, com ou sem placar</li>
+              <li><b>Melhor minuto</b> achado sozinho pelo app</li>
+              <li><b>Logo do criatório</b> e nome da ave no vídeo</li>
+              <li><b>Histórico completo</b>: todas as rodas de cada ave</li>
+              <li><b>Salvo na nuvem</b>: trocou de celular, está tudo lá</li>
+              <li>Vale em <b>2 celulares</b></li>
+            </ul>
+            <p class="cam-pro-obs">Pago uma vez no Pix. Sem renovação automática.</p>
+          </div>
           <p class="cam-pix-tit cam-pix-escolha">Escolha uma opção:</p>
           <button type="button" class="btn primary cam-plano cam-plano-pacote"><span>⭐ Strike Pro 30 dias<small>vídeos à vontade e histórico completo</small></span><b class="cam-preco-pacote"></b></button>
           <div class="cam-planos-extra"></div>
@@ -2167,7 +2179,7 @@ function cobrarPix(pend = null, aviso = '', loja = false) {
     q.precoVideo.textContent = q.precoPacote.textContent = '…';
     q.planosExtra.replaceChildren();
     q.planoVideo.hidden = loja; // "só este vídeo" não existe antes de gravar
-    q.pixEscolha.textContent = lojaHistorico ? 'Veja todas as rodas de todas as aves e libere vídeos à vontade por 30 dias:' : loja ? 'Grave quantas parciais quiser e libere os vídeos sem marca, com a contagem de cantos:' : 'Escolha uma opção:';
+    q.pixEscolha.textContent = loja ? 'Libere tudo isso agora:' : 'Escolha uma opção:';
     mostrarPix(true);
     if (pend) { esperar(pend, true); return; }
     etapa('planos');

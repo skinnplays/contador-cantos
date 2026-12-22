@@ -938,7 +938,16 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
 .cam-loja-info { margin: 8px 0 0; text-align: center; font-size: .9rem; font-weight: 600; color: var(--brand, #2bb39a); }
 .cam-loja[hidden], .cam-loja-info[hidden], .cam-plano[hidden] { display: none; }
 .cam-previa.loja .cam-pv, .cam-previa.loja .cam-hud-opc { display: none; }
-.cam-previa.loja { justify-content: center; }
+/* safe: se não couber, começa do topo (centralizado cortaria o começo da lista) */
+.cam-previa.loja { flex-direction: column; justify-content: flex-start; justify-content: safe center; padding-top: 60px; }
+/* o que vem no Pro: só na loja (na prévia de um vídeo o espaço é da imagem) */
+.cam-pro-lista { display: none; }
+.cam-previa.loja .cam-pro-lista { display: block; width: 100%; text-align: left; padding: 14px 16px; border-radius: 14px; border: 1px solid rgba(242, 193, 78, .55); background: rgba(242, 193, 78, .08); color: #f1f7f5; }
+.cam-pro-tit { margin: 0 0 8px; font-size: 1.25rem; font-weight: 800; color: #f2c14e; }
+.cam-pro-lista ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 7px; font-size: .95rem; line-height: 1.3; }
+.cam-pro-lista li { position: relative; padding-left: 24px; }
+.cam-pro-lista li::before { content: '✓'; position: absolute; left: 0; color: #2bb39a; font-weight: 900; }
+.cam-pro-obs { margin: 10px 0 0; font-size: .85rem; color: #c9dcd8; }
 .cam-videos[hidden], .cam-depois[hidden], .cam-lembrete[hidden], .cam-lista[hidden] { display: none; }
 .cam-depois { width: 100%; padding: 10px; font-size: .95rem; }
 .cam-lembrete { width: 100%; display: flex; flex-direction: column; align-items: stretch; gap: 8px; text-align: center; }
