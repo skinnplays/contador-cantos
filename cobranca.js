@@ -21,6 +21,12 @@ export function escolherPixApi(hostname, salvo, oficial) {
   return (hostDeTeste(hostname) && salvo) || oficial;
 }
 
+/** Cupom do link em maiúsculas e sem acento (XARÁ = XARA), igual ao servidor; '' se não servir. */
+export function normCupom(txt) {
+  const s = String(txt || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toUpperCase();
+  return /^[A-Z0-9_-]{2,20}$/.test(s) ? s : '';
+}
+
 /** O que fazer com ?pix= no endereço: 'limpar', 'salvar' (só em host de teste) ou nada (null). */
 export function pedidoPixTeste(hostname, param) {
   if (param === '0') return 'limpar';

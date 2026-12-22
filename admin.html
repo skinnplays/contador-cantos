@@ -489,7 +489,7 @@
   $('formParceiro').onsubmit = async (e) => {
     e.preventDefault();
     $('erroParceiro').textContent = '';
-    const cupom = $('fCupom').value.trim().toUpperCase();
+    const cupom = $('fCupom').value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toUpperCase(); // sem acento, igual ao servidor
     const senha = $('fSenha').value.trim();
     const trocou = editando && cupom !== editando ? editando : '';
     if (trocou && !confirm(`Trocar o nome do cupom de ${trocou} para ${cupom}?\n\nVendas, visitas e pagamentos vão junto. O link e o cupom antigos continuam valendo para a mesma pessoa.`)) return;

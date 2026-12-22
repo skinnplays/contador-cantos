@@ -659,8 +659,8 @@ parcialDlg.addEventListener('close', () => {
 // Guarda quem indicou (vale 30 dias para as compras deste celular), já deixa o cupom preenchido
 // e conta a visita no painel do divulgador (1 por celular por dia; o código do celular é aleatório).
 (() => {
-  const cupom = String(new URLSearchParams(location.search).get('cupom') || '').trim().toUpperCase();
-  if (!/^[A-Z0-9_-]{2,20}$/.test(cupom)) return;
+  const cupom = CB.normCupom(new URLSearchParams(location.search).get('cupom'));
+  if (!cupom) return;
   let aparelho = '';
   try {
     localStorage.setItem('contador-cantos.ref', JSON.stringify({ cupom, em: Date.now() }));

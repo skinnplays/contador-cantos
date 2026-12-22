@@ -80,6 +80,9 @@ const entrar = async (senha = 'segredo1') => (await chamar('POST', '/parceiro/en
 // ---------- regras puras ----------
 test('cupom normalizado e inválidos descartados', () => {
   assert.equal(normCupom(' arqueiro '), 'ARQUEIRO');
+  assert.equal(normCupom('xará'), 'XARA');
+  assert.equal(normCupom('XARA\u0301'), 'XARA'); // acento separado (alguns teclados)
+  assert.equal(normCupom('Ração'), 'RACAO');
   assert.equal(normCupom('a'), '');
   assert.equal(normCupom('com espaço'), '');
   assert.equal(normCupom("x'; drop"), '');
@@ -268,6 +271,18 @@ test('venda com cupom: desconto, comissão de 30% e registro uma vez só', async
   assert.equal(v[0].valor, 14.9);
   assert.equal(v[0].comissao_valor, 4.47);
   assert.equal(v[0].produto, 'pacote');
+});
+
+test('cupom digitado com acento: dá o desconto, conta a venda e serve no login', async () => {
+  await criarParceiro();
+  assert.equal((await chamar('GET', '/planos?cupom=' + encodeURIComponent('arqueíro'))).dados.cupom, 'ARQUEIRO');
+  const pix = (await chamar('POST', '/pix', { corpo: { produto: 'pacote', cupom: 'Arqueíro' } })).dados;
+  assert.equal(pix.valor, 14.9);
+  assert.equal(pagamentos.get(pix.id).metadata.parceiro, 'ARQUEIRO');
+  assert.equal((await chamar('POST', '/clique', { corpo: { cupom: 'ARQUEÍRO', aparelho: 'aparelho-aaaa-1' } })).dados.ok, true);
+  assert.equal((await chamar('POST', '/admin/parceiro', { token: ADMIN, corpo: { cupom: 'XARÁ', nome: 'Xará', comissao: 40, desconto: 20, ativo: true, senha: 'senha-boa-123' } })).status, 200);
+  assert.ok(env.DB.raw.prepare("SELECT 1 FROM parceiros WHERE cupom = 'XARA'").get());
+  assert.equal((await chamar('POST', '/parceiro/entrar', { corpo: { cupom: 'xará', senha: 'senha-boa-123' } })).status, 200);
 });
 
 test('venda pelo link (sem cupom): vídeo avulso conta para quem divulgou', async () => {

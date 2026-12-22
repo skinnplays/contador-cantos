@@ -74,9 +74,9 @@ const diaOk = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
 /** dia AAAA-MM-DD no horário de Brasília (sem horário de verão desde 2019) */
 export const diaBR = (ms = Date.now()) => new Date(ms - 3 * 3_600_000).toISOString().slice(0, 10);
 
-/** cupom em maiúsculas, só letras, números, - e _ (2 a 20); senão '' */
+/** cupom em maiúsculas e sem acento (XARÁ = XARA), só letras, números, - e _ (2 a 20); senão '' */
 export function normCupom(txt) {
-  const s = String(txt || '').trim().toUpperCase();
+  const s = String(txt || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toUpperCase();
   return /^[A-Z0-9_-]{2,20}$/.test(s) ? s : '';
 }
 

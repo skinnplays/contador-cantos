@@ -614,8 +614,8 @@ export async function openCamera(appApi, opcoes = {}) {
   const pedidoTeste = CB.pedidoPixTeste(location.hostname, pixParam);
   if (pedidoTeste === 'limpar') { try { localStorage.removeItem(PIX_KEY); } catch { /* ok */ } } else if (pedidoTeste === 'salvar') salvarPref(PIX_KEY, pixParam);
   // link do parceiro: ?cupom=NOME já deixa o cupom preenchido
-  const cupomParam = new URLSearchParams(location.search).get('cupom');
-  if (cupomParam && /^[\w-]{2,20}$/.test(cupomParam)) salvarPref(CUPOM_KEY, cupomParam.toUpperCase());
+  const cupomParam = CB.normCupom(new URLSearchParams(location.search).get('cupom'));
+  if (cupomParam) salvarPref(CUPOM_KEY, cupomParam);
   conferirPasse();
   atualizarPrecos();
   const lim = Number(lerPref(LIMITE_KEY, '10'));

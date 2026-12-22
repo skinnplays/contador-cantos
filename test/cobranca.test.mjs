@@ -158,3 +158,12 @@ test('histórico completo: qualquer código dentro da validade libera (até o de
   assert.equal(liberaHistorico({ codigo: 'STRIKE-AAAAAA', expira: '2026-12-01T00:00:00Z' }, agora), false);
   assert.equal(liberaHistorico(null, agora), false);
 });
+
+test('cupom do link: com ou sem acento dá no mesmo, igual ao servidor', async () => {
+  const { normCupom } = await import('../cobranca.js');
+  const servidor = (await import('../pix-worker/worker.js')).normCupom;
+  for (const [txt, certo] of [['xará', 'XARA'], ['XARA\u0301', 'XARA'], [' bcso ', 'BCSO'], ['com espaço', ''], ['a', ''], [null, '']]) {
+    assert.equal(normCupom(txt), certo);
+    assert.equal(servidor(txt), certo);
+  }
+});
