@@ -35,6 +35,8 @@
     .inativo { opacity: .5; }
     .rolar { overflow-x: auto; }
     .acoes { display: flex; gap: 6px; }
+    #tabela .acoes { flex-wrap: wrap; min-width: 270px; }
+    #tabela .btn { padding: 7px 10px; font-size: 13px; }
     #planos input { padding: 7px 9px; }
     #planos input[type=number] { width: 90px; text-align: right; }
     #planos input.nome { min-width: 190px; }
@@ -431,13 +433,28 @@
           ${p.senha ? `<button class="btn ghost" data-senha="${esc(p.cupom)}">🔑 Copiar senha</button>`
             : `<span class="muted small" title="Ele trocou a senha no painel dele. Para ver de novo, defina uma senha nova em Editar.">🔑 senha só dele</span>`}
           <button class="btn ghost" data-link="${esc(p.cupom)}">🔗 Copiar link</button>
-          <button class="btn ghost" data-editar="${esc(p.cupom)}">Editar</button><button class="btn ghost" data-ver="${esc(p.cupom)}">Vendas e pagar</button></div></td></tr>`;
+          <button class="btn ghost" data-editar="${esc(p.cupom)}">Editar</button><button class="btn ghost" data-ver="${esc(p.cupom)}">Vendas e pagar</button>
+          <button class="btn ghost" style="color:var(--bad)" data-apagar="${esc(p.cupom)}">Apagar</button></div></td></tr>`;
     }).join('') : '<tr><td colspan="11" class="muted">Nenhum divulgador ainda. Cadastre o primeiro abaixo.</td></tr>';
     $('totais').textContent = lista.length ? `Total vendido por divulgadores: ${reais(tv)} · comissões: ${reais(tc)} · falta pagar: ${reais(tp)}` : '';
     if (aberto) await verVendas(aberto);
   }
 
+  async function apagarParceiro(b) {
+    const p = lista.find((x) => x.cupom === b.dataset.apagar);
+    if (!confirm(`Apagar o cupom ${p.cupom} (${p.nome})?\n\nO link, o cupom e o login dele param de funcionar, e as visitas somem. Não dá para desfazer.\n\nSe for só dar um tempo, use Editar e mude para Desativado.`)) return;
+    b.disabled = true;
+    try {
+      await api('/admin/parceiro/apagar', { cupom: p.cupom });
+      if (aberto === p.cupom) { aberto = null; $('detalhe').hidden = true; }
+      if (editando === p.cupom) $('limpar').onclick();
+      await carregar();
+    } catch (err) { b.disabled = false; alert(err.message); }
+  }
+  let editando = ''; // cupom aberto no formulário (vazio = divulgador novo)
   $('tabela').onclick = (e) => {
+    const ap = e.target.closest('[data-apagar]');
+    if (ap) { apagarParceiro(ap); return; }
     const ed = e.target.closest('[data-editar]');
     const ver = e.target.closest('[data-ver]');
     const cs = e.target.closest('[data-senha]');
@@ -455,7 +472,7 @@
     }
     if (ed) {
       const p = lista.find((x) => x.cupom === ed.dataset.editar);
-      $('fCupom').value = p.cupom; $('fCupom').readOnly = true;
+      $('fCupom').value = p.cupom; editando = p.cupom; $('aviso').textContent = ''; $('erroParceiro').textContent = '';
       $('fNome').value = p.nome; $('fComissao').value = p.comissao; $('fDesconto').value = p.desconto || 0; previa();
       $('fSenha').value = ''; $('fAtivo').value = p.ativo ? '1' : '0';
       $('tituloForm').textContent = `Editar ${p.cupom}`;
@@ -464,7 +481,7 @@
     if (ver) verVendas(ver.dataset.ver);
   };
   $('limpar').onclick = () => {
-    $('formParceiro').reset(); $('fCupom').readOnly = false;
+    $('formParceiro').reset(); editando = '';
     $('tituloForm').textContent = 'Novo divulgador'; $('erroParceiro').textContent = ''; $('aviso').textContent = '';
     setTimeout(previa);
   };
@@ -474,16 +491,20 @@
     $('erroParceiro').textContent = '';
     const cupom = $('fCupom').value.trim().toUpperCase();
     const senha = $('fSenha').value.trim();
+    const trocou = editando && cupom !== editando ? editando : '';
+    if (trocou && !confirm(`Trocar o nome do cupom de ${trocou} para ${cupom}?\n\nVendas, visitas e pagamentos vão junto. O link e o cupom antigos continuam valendo para a mesma pessoa.`)) return;
     try {
       await api('/admin/parceiro', {
-        cupom, nome: $('fNome').value.trim(), comissao: Number($('fComissao').value),
+        cupom, ...(editando ? { cupomAtual: editando } : {}), nome: $('fNome').value.trim(), comissao: Number($('fComissao').value),
         desconto: Number($('fDesconto').value) || 0,
         ativo: $('fAtivo').value === '1', ...(senha ? { senha } : {}),
       });
       $('erroParceiro').innerHTML = '<span class="ok">✓ Salvo.</span>';
+      if (trocou && aberto === trocou) aberto = cupom;
+      if (editando) { editando = cupom; $('fCupom').value = cupom; $('tituloForm').textContent = `Editar ${cupom}`; }
       $('aviso').innerHTML = senha
         ? `Mande para ${esc($('fNome').value)}: painel <b>${SITE}parceiro.html</b> · cupom <b>${esc(cupom)}</b> · senha <b>${esc(senha)}</b> · link para divulgar <b>${SITE}?cupom=${esc(cupom)}</b>`
-        : '';
+        : trocou ? `Avise ${esc($('fNome').value)}: cupom novo <b>${esc(cupom)}</b> · link novo <b>${SITE}?cupom=${esc(cupom)}</b> · a senha é a mesma. O link antigo continua valendo.` : '';
       $('fSenha').value = '';
       await carregar();
     } catch (err) { $('erroParceiro').textContent = err.message; }

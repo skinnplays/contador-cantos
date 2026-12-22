@@ -14,7 +14,9 @@
 //   GET  /parceiro/painel    números do divulgador (?de=AAAA-MM-DD&ate=AAAA-MM-DD)
 //   POST /parceiro/senha     troca a senha {atual, nova}
 //   GET  /admin/parceiros    todos os divulgadores com totais (dono)
-//   POST /admin/parceiro     cria/edita divulgador {cupom, nome, comissao, desconto, senha?, ativo}
+//   POST /admin/parceiro     cria/edita divulgador {cupom, nome, comissao, desconto, senha?, ativo, cupomAtual?}
+//                            cupomAtual = nome de hoje, quando o dono está trocando o nome do cupom
+//   POST /admin/parceiro/apagar {cupom}  só sem venda nem repasse (com histórico, o certo é desativar)
 //   GET  /admin/planos       planos (preço, dias, celulares, à venda ou não) e vendas de cada um
 //   POST /admin/plano        edita um plano {id, nome, preco, dias, aparelhos, ativo}
 //   POST /admin/repasse      registra um pagamento feito ao divulgador {cupom, valor, obs}
@@ -207,9 +209,14 @@ export async function lerToken(segredo, token, agora = Date.now()) {
 
 // ---------- banco ----------
 const catalogo = async (env) => montarPlanos(env, env.DB ? (await env.DB.prepare('SELECT * FROM planos').all()).results : []);
-const parceiroAtivo = (env, cupom) => (env.DB && cupom
-  ? env.DB.prepare('SELECT * FROM parceiros WHERE cupom = ? AND ativo = 1').bind(cupom).first()
-  : null);
+/** Divulgador pelo cupom de hoje ou por um nome antigo (cupom renomeado). Usar sempre o .cupom devolvido. */
+const acharParceiro = async (env, cupom) => (!env.DB || !cupom ? null
+  : (await env.DB.prepare('SELECT * FROM parceiros WHERE cupom = ?').bind(cupom).first())
+    || (await env.DB.prepare('SELECT p.* FROM cupons_antigos a JOIN parceiros p ON p.cupom = a.cupom WHERE a.antigo = ?').bind(cupom).first()));
+const parceiroAtivo = async (env, cupom) => {
+  const p = await acharParceiro(env, cupom);
+  return p?.ativo === 1 ? p : null;
+};
 
 /** Confere no Mercado Pago que o pagamento é nosso e no valor que cobramos. */
 async function buscarPagamento(env, id) {
@@ -229,9 +236,8 @@ async function buscarPagamento(env, id) {
  */
 async function registrarVenda(env, { pg, meta, produto }) {
   if (!env.DB || pg.status !== 'approved') return false;
-  let cupom = normCupom(meta.parceiro);
-  const p = cupom ? await env.DB.prepare('SELECT comissao FROM parceiros WHERE cupom = ?').bind(cupom).first() : null;
-  if (!p) cupom = '';
+  const p = await acharParceiro(env, normCupom(meta.parceiro));
+  const cupom = p?.cupom || '';
   const valor = reais2(pg.transaction_amount);
   const pct = p ? Number(p.comissao) || 0 : 0;
   const quando = Date.parse(pg.date_approved || '') || Date.now();
@@ -493,9 +499,10 @@ export default {
 
         if (rota('POST', '/clique')) {
           const b = await corpo();
-          const cupom = normCupom(b.cupom);
-          if (!cupom || !aparelhoOk(b.aparelho)) return json({ erro: 'dados inválidos' }, 400);
-          if (!(await parceiroAtivo(env, cupom))) return json({ ok: false });
+          const pedido = normCupom(b.cupom);
+          if (!pedido || !aparelhoOk(b.aparelho)) return json({ erro: 'dados inválidos' }, 400);
+          const cupom = (await parceiroAtivo(env, pedido))?.cupom;
+          if (!cupom) return json({ ok: false });
           await env.DB.prepare('INSERT OR IGNORE INTO cliques (cupom, aparelho, dia) VALUES (?, ?, ?)')
             .bind(cupom, (await sha256(`${cupom}:${b.aparelho}`)).slice(0, 32), diaBR()).run();
           return json({ ok: true });
@@ -526,9 +533,29 @@ export default {
             if (!nome) return json({ erro: 'Falta o nome.' }, 400);
             if (!(comissao >= 0 && comissao <= 100)) return json({ erro: 'Comissão: de 0 a 100 (%).' }, 400);
             if (!(desconto >= 0 && desconto <= 90)) return json({ erro: 'Desconto do cupom: de 0 a 90 (%).' }, 400);
+            const atual = normCupom(b.cupomAtual);
+            const trocar = !!atual && atual !== cupom;
             const existe = await env.DB.prepare('SELECT cupom FROM parceiros WHERE cupom = ?').bind(cupom).first();
-            if (!existe && !b.senha) return json({ erro: 'Divulgador novo precisa de senha.' }, 400);
+            if (!existe && !trocar && !b.senha) return json({ erro: 'Divulgador novo precisa de senha.' }, 400);
             if (b.senha && String(b.senha).length < 6) return json({ erro: 'Senha: pelo menos 6 caracteres.' }, 400);
+            // nome antigo de outra pessoa: os links dela ainda contam para ela
+            const antigo = await env.DB.prepare('SELECT cupom FROM cupons_antigos WHERE antigo = ?').bind(cupom).first();
+            if (antigo && !(trocar && antigo.cupom === atual)) return json({ erro: `${cupom} é o nome antigo do cupom ${antigo.cupom} e os links dele ainda valem. Escolha outro nome.` }, 409);
+            if (trocar) {
+              if (existe) return json({ erro: `Já existe um divulgador com o cupom ${cupom}.` }, 409);
+              if (!(await env.DB.prepare('SELECT cupom FROM parceiros WHERE cupom = ?').bind(atual).first())) return json({ erro: 'Divulgador não encontrado.' }, 404);
+              const sql = (txt, ...args) => env.DB.prepare(txt).bind(...args);
+              // tudo junto ou nada: visitas, vendas e repasses acompanham o nome novo
+              await env.DB.batch([
+                sql('UPDATE parceiros SET cupom = ? WHERE cupom = ?', cupom, atual),
+                sql('UPDATE vendas SET cupom = ? WHERE cupom = ?', cupom, atual),
+                sql('UPDATE repasses SET cupom = ? WHERE cupom = ?', cupom, atual),
+                sql('UPDATE OR REPLACE cliques SET cupom = ? WHERE cupom = ?', cupom, atual),
+                sql('DELETE FROM cupons_antigos WHERE antigo = ?', cupom),
+                sql('UPDATE cupons_antigos SET cupom = ? WHERE cupom = ?', cupom, atual),
+                sql('INSERT INTO cupons_antigos (antigo, cupom) VALUES (?, ?)', atual, cupom),
+              ]);
+            }
             const ativo = b.ativo === false || b.ativo === 0 ? 0 : 1;
             await env.DB.prepare(`INSERT INTO parceiros (cupom, nome, comissao, desconto, ativo, criado) VALUES (?, ?, ?, ?, ?, ?)
               ON CONFLICT(cupom) DO UPDATE SET nome = excluded.nome, comissao = excluded.comissao, desconto = excluded.desconto, ativo = excluded.ativo`)
@@ -539,6 +566,23 @@ export default {
                 .bind(h.hash, h.sal, await cifrarSenha(env.SESSAO_SEGREDO, b.senha), cupom).run();
             }
             return json({ ok: true, cupom });
+          }
+          if (rota('POST', '/admin/parceiro/apagar')) {
+            const cupom = normCupom((await corpo()).cupom);
+            if (!cupom || !(await env.DB.prepare('SELECT cupom FROM parceiros WHERE cupom = ?').bind(cupom).first())) return json({ erro: 'Divulgador não encontrado.' }, 404);
+            const s = await saldo(env, cupom);
+            if (s.vendas > 0 || s.repassado > 0) {
+              return json({ erro: `${cupom} tem vendas ou pagamentos registrados e não pode ser apagado, para não perder as contas. Em Editar, mude a situação para Desativado.` }, 409);
+            }
+            const sql = (txt) => env.DB.prepare(txt).bind(cupom);
+            await env.DB.batch([
+              // só sobram vendas estornadas: ficam no registro, sem divulgador
+              sql("UPDATE vendas SET cupom = '', origem = 'direta', comissao_pct = 0, comissao_valor = 0 WHERE cupom = ? AND estornado IS NOT NULL"),
+              sql('DELETE FROM cliques WHERE cupom = ?'),
+              sql('DELETE FROM cupons_antigos WHERE cupom = ?'),
+              sql('DELETE FROM parceiros WHERE cupom = ?'),
+            ]);
+            return json({ ok: true });
           }
           if (rota('GET', '/admin/planos')) {
             const de30 = diaBR(Date.now() - 29 * DIA_MS);
@@ -691,13 +735,14 @@ export default {
         if (!env.SESSAO_SEGREDO) return json({ erro: 'painel não configurado' }, 503);
         if (rota('POST', '/parceiro/entrar')) {
           const b = await corpo();
-          const cupom = normCupom(b.cupom);
+          const pedido = normCupom(b.cupom);
           const errado = 'Cupom ou senha não conferem.';
-          if (!cupom || !b.senha) return json({ erro: errado }, 401);
+          if (!pedido || !b.senha) return json({ erro: errado }, 401);
+          const p = await parceiroAtivo(env, pedido); // aceita o nome antigo do cupom
+          const cupom = p?.cupom || pedido;
           const chave = `login:${cupom}:${Math.floor(Date.now() / 3_600_000)}`;
           const erros = Number(await env.PASSES.get(chave)) || 0;
           if (erros >= MAX_TENTATIVAS) return json({ erro: 'Muitas tentativas erradas. Espere 1 hora e tente de novo.' }, 429);
-          const p = await parceiroAtivo(env, cupom);
           const ok = p?.senha_hash && igual((await hashSenha(b.senha, p.senha_sal)).hash, p.senha_hash);
           if (!ok) {
             await env.PASSES.put(chave, String(erros + 1), { expirationTtl: 3700 });
@@ -706,8 +751,11 @@ export default {
           return json({ token: await criarToken(env.SESSAO_SEGREDO, cupom), cupom, nome: p.nome });
         }
 
-        const cupom = await lerToken(env.SESSAO_SEGREDO, bearer);
-        if (!cupom || !(await parceiroAtivo(env, cupom))) return json({ erro: 'Entre de novo com seu cupom e senha.' }, 401);
+        const logado = await parceiroAtivo(env, await lerToken(env.SESSAO_SEGREDO, bearer));
+        const cupom = logado?.cupom;
+        // cupom apagado e criado de novo para outra pessoa: o login de antes não abre o painel dela
+        const entrouEm = Number(bearer.split('.')[1]) - SESSAO_DIAS * DIA_MS;
+        if (!cupom || entrouEm < Date.parse(logado.criado)) return json({ erro: 'Entre de novo com seu cupom e senha.' }, 401);
 
         if (rota('GET', '/parceiro/painel')) {
           const hoje = diaBR();
@@ -734,14 +782,16 @@ export default {
 
       if (rota('GET', '/planos')) {
         const pedido = normCupom(url.searchParams.get('cupom'));
-        return json(precos(env, pedido, await parceiroAtivo(env, pedido), await catalogo(env)));
+        const parceiro = await parceiroAtivo(env, pedido);
+        return json(precos(env, parceiro?.cupom || pedido, parceiro, await catalogo(env)));
       }
 
       // cria a cobrança
       if (rota('POST', '/pix')) {
         const b = await corpo();
-        const pedido = normCupom(b.cupom);
-        const parceiro = await parceiroAtivo(env, pedido);
+        const digitado = normCupom(b.cupom);
+        const parceiro = await parceiroAtivo(env, digitado);
+        const pedido = parceiro?.cupom || digitado;
         const p = precos(env, pedido, parceiro, await catalogo(env));
         // plano fora de venda (ou desconhecido): recusa, para o app não mostrar um preço e cobrar outro
         const plano = p.planos.find((x) => x.id === (b.produto || 'video'));
@@ -750,7 +800,10 @@ export default {
         const valor = plano.preco;
         // de quem é a venda: cupom válido de divulgador, senão o link aberto nos últimos 30 dias
         let quem = atribuir(parceiro ? pedido : '', b.ref);
-        if (quem?.origem === 'link' && !(await parceiroAtivo(env, quem.cupom))) quem = null;
+        if (quem?.origem === 'link') {
+          const dono = await parceiroAtivo(env, quem.cupom);
+          quem = dono ? { ...quem, cupom: dono.cupom } : null;
+        }
         const expira = new Date(Date.now() + VALIDADE_MIN * 60_000);
         // chave só do celular que gerou o Pix: sem ela, ninguém consulta este pagamento (nem pega o código)
         const chave = b64url(crypto.getRandomValues(new Uint8Array(18)));

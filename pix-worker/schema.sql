@@ -16,6 +16,12 @@ CREATE TABLE IF NOT EXISTS parceiros (
   criado TEXT NOT NULL
 );
 
+-- nomes antigos de cupons renomeados: links e cupons já divulgados continuam valendo para a mesma pessoa
+CREATE TABLE IF NOT EXISTS cupons_antigos (
+  antigo TEXT PRIMARY KEY,
+  cupom TEXT NOT NULL                    -- nome atual (parceiros.cupom)
+);
+
 -- planos à venda (Strike Pro). Só guarda o que o dono mudou no admin; o resto vem do worker.js.
 CREATE TABLE IF NOT EXISTS planos (
   id TEXT PRIMARY KEY,                   -- video | pacote | pro180 | pro365 | criatorio

@@ -19,7 +19,11 @@ function d1() {
     all: async () => ({ results: db.prepare(sql).all(...args) }),
     run: async () => { const r = db.prepare(sql).run(...args); return { meta: { changes: r.changes } }; },
   });
-  return { prepare: (sql) => prep(sql), raw: db };
+  const batch = async (lista) => {
+    db.exec('BEGIN');
+    try { const r = []; for (const s of lista) r.push(await s.run()); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; }
+  };
+  return { prepare: (sql) => prep(sql), batch, raw: db };
 }
 function kv() {
   const m = new Map();
@@ -640,6 +644,101 @@ test('painel: acha código pago pelo número do Pix ou pelo código, cancela e r
   const re = await chamar('POST', '/admin/codigo/reativar', { token: ADMIN, corpo: { codigo } });
   assert.equal(re.dados.cancelado, null);
   assert.equal((await ativar(codigo)).status, 200);
+});
+
+// ---------- trocar o nome e apagar cupom ----------
+const AP = 'aparelho-de-teste-01';
+const parceiros = async () => (await chamar('GET', '/admin/parceiros', { token: ADMIN })).dados.parceiros;
+const renomear = (cupomAtual, cupom, extra = {}) => chamar('POST', '/admin/parceiro', { token: ADMIN, corpo: { cupomAtual, cupom, nome: 'Arqueiro', comissao: 30, desconto: 25, ...extra } });
+const apagarCupom = (cupom, token = ADMIN) => chamar('POST', '/admin/parceiro/apagar', { token, corpo: { cupom } });
+const vender = async (corpo) => {
+  const pix = (await chamar('POST', '/pix', { corpo: { produto: 'pacote', ...corpo } })).dados;
+  aprovar(pix.id);
+  await chamar('GET', `/pix/${pix.id}?ap=${AP}&k=${pix.chave}`);
+  return pix;
+};
+
+test('renomear cupom: histórico, login, link antigo e Pix em andamento seguem com a mesma pessoa', async () => {
+  await criarParceiro();
+  await chamar('POST', '/clique', { corpo: { cupom: 'ARQUEIRO', aparelho: AP } });
+  await vender({ cupom: 'ARQUEIRO' });
+  await chamar('POST', '/admin/repasse', { token: ADMIN, corpo: { cupom: 'ARQUEIRO', valor: 1 } });
+  const sessao = await entrar();
+  const andamento = (await chamar('POST', '/pix', { corpo: { produto: 'pacote', cupom: 'ARQUEIRO' } })).dados;
+
+  assert.equal((await renomear('ARQUEIRO', 'flecha')).status, 200);
+  let [p, ...resto] = await parceiros();
+  assert.equal(resto.length, 0);
+  assert.deepEqual([p.cupom, p.cliques30, p.saldo.vendas, p.saldo.repassado, p.senha], ['FLECHA', 1, 1, 1, 'segredo1']);
+
+  // Pix gerado antes da troca e pago depois
+  aprovar(andamento.id);
+  await chamar('GET', `/pix/${andamento.id}?ap=${AP}&k=${andamento.chave}`);
+  // nome antigo: preço, cupom, link e visita
+  const pl = (await chamar('GET', '/planos?cupom=ARQUEIRO')).dados;
+  assert.deepEqual([pl.cupom, pl.pacote], ['FLECHA', 14.9]);
+  await vender({ cupom: 'ARQUEIRO' });
+  await vender({ ref: { cupom: 'ARQUEIRO', em: Date.now() } });
+  assert.equal((await chamar('POST', '/clique', { corpo: { cupom: 'ARQUEIRO', aparelho: 'aparelho-de-teste-02' } })).dados.ok, true);
+  [p] = await parceiros();
+  assert.deepEqual([p.saldo.vendas, p.cliques30], [4, 2]);
+
+  // quem já estava logado continua, e dá para entrar pelos dois nomes
+  assert.equal((await chamar('GET', '/parceiro/painel', { token: sessao })).dados.cupom, 'FLECHA');
+  for (const cupom of ['ARQUEIRO', 'FLECHA']) assert.equal((await chamar('POST', '/parceiro/entrar', { corpo: { cupom, senha: 'segredo1' } })).dados.cupom, 'FLECHA');
+});
+
+test('renomear cupom: de novo, de volta e nomes ocupados', async () => {
+  await criarParceiro();
+  await criarParceiro({ cupom: 'OUTRO', nome: 'Outro' });
+  assert.equal((await renomear('ARQUEIRO', 'OUTRO')).status, 409);
+  assert.equal((await renomear('NAOTEM', 'NOVO')).status, 404);
+  assert.equal((await renomear('ARQUEIRO', 'FLECHA', { senha: '123' })).status, 400); // erro não troca nada
+  assert.deepEqual((await parceiros()).map((p) => p.cupom).sort(), ['ARQUEIRO', 'OUTRO']);
+
+  await renomear('ARQUEIRO', 'FLECHA');
+  await renomear('FLECHA', 'ALVO');
+  for (const c of ['ARQUEIRO', 'FLECHA', 'ALVO']) assert.equal((await chamar('GET', `/planos?cupom=${c}`)).dados.cupom, 'ALVO');
+  // nome antigo não pode ir para outra pessoa
+  assert.equal((await criarParceiro({ nome: 'Intruso' })).status, 409);
+  assert.equal((await renomear('OUTRO', 'ARQUEIRO')).status, 409);
+  // mas a própria pessoa pode voltar
+  assert.equal((await renomear('ALVO', 'ARQUEIRO')).status, 200);
+  for (const c of ['ARQUEIRO', 'FLECHA', 'ALVO']) assert.equal((await chamar('GET', `/planos?cupom=${c}`)).dados.cupom, 'ARQUEIRO');
+  // desativado: o nome antigo também para
+  await renomear('ARQUEIRO', 'ARQUEIRO', { ativo: false });
+  assert.equal((await chamar('GET', '/planos?cupom=FLECHA')).dados.cupom, null);
+});
+
+test('apagar cupom: só o dono, sem vendas nem repasses', async () => {
+  await criarParceiro();
+  await chamar('POST', '/clique', { corpo: { cupom: 'ARQUEIRO', aparelho: AP } });
+  assert.equal((await apagarCupom('ARQUEIRO', 'errado')).status, 401);
+  assert.equal((await apagarCupom('NAOTEM')).status, 404);
+  const pix = await vender({ cupom: 'ARQUEIRO' });
+  assert.equal((await apagarCupom('ARQUEIRO')).status, 409);
+  assert.equal((await parceiros()).length, 1);
+
+  // venda estornada não segura o cupom, mas fica no registro
+  estornar(pix.id);
+  await chamar('GET', `/admin/codigo?busca=${pix.id}`, { token: ADMIN });
+  await chamar('POST', '/admin/repasse', { token: ADMIN, corpo: { cupom: 'ARQUEIRO', valor: 1 } });
+  assert.equal((await apagarCupom('ARQUEIRO')).status, 409);
+  env.DB.raw.exec('DELETE FROM repasses');
+  assert.equal((await apagarCupom('ARQUEIRO')).status, 200);
+  assert.equal((await parceiros()).length, 0);
+  assert.equal((await chamar('GET', '/admin/vendas?cupom=', { token: ADMIN })).dados.vendas.length, 1);
+  assert.equal((await chamar('GET', '/planos?cupom=ARQUEIRO')).dados.cupom, null);
+});
+
+test('apagar e criar de novo o mesmo cupom: o login antigo não abre o painel da pessoa nova', async () => {
+  await criarParceiro();
+  const antiga = await criarToken(env.SESSAO_SEGREDO, 'ARQUEIRO', Date.now() - 60_000);
+  await renomear('ARQUEIRO', 'FLECHA');
+  await apagarCupom('FLECHA');
+  assert.equal((await criarParceiro({ nome: 'Outra pessoa', senha: 'segredo2' })).status, 200);
+  assert.equal((await chamar('GET', '/parceiro/painel', { token: antiga })).status, 401);
+  assert.equal((await chamar('GET', '/parceiro/painel', { token: await entrar('segredo2') })).status, 200);
 });
 
 test('painel: liberar celulares abre as vagas do código sem mexer no resto', async () => {
