@@ -23,8 +23,6 @@ ORIGENS = "https://contadorstrike.app,https://192.168.15.3:5443,https://192.168.
 # preços em reais (mudar aqui e rodar `npx wrangler deploy`)
 PRECO_VIDEO = "1"
 PRECO_PACOTE = "19.90"
-# cupom -> preço do pacote com o cupom (reserva: com o D1 ligado, vale o que está no painel do dono)
-CUPONS = '{"ARQUEIRO": 14.90}'
 
 # limite de pedidos por IP (contra robôs chutando códigos/senhas ou gerando Pix sem parar)
 # ações: gerar Pix, ativar/gastar código, login, painel

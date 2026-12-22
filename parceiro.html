@@ -288,9 +288,11 @@
     e.preventDefault();
     $('erroSenha').textContent = '';
     try {
-      await api('/parceiro/senha', { corpo: { atual: $('senhaAtual').value, nova: $('senhaNova').value } });
+      const d = await api('/parceiro/senha', { corpo: { atual: $('senhaAtual').value, nova: $('senhaNova').value } });
+      // a troca encerra os logins antigos: guarda o novo para este celular continuar dentro
+      if (d.token) { token = d.token; try { localStorage.setItem(TOKEN_KEY, token); } catch {} }
       $('senhaAtual').value = $('senhaNova').value = '';
-      $('erroSenha').textContent = '✓ Senha trocada.';
+      $('erroSenha').textContent = '✓ Senha trocada. Quem estava com a senha antiga saiu do painel.';
     } catch (err) { $('erroSenha').textContent = err.message; }
   };
 

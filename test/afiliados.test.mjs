@@ -3,7 +3,7 @@ import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import worker, { atribuir, normCupom, precos, comDesconto, montarPlanos, criarToken, lerToken, diaBR } from '../pix-worker/worker.js';
+import worker, { atribuir, normCupom, precos, comDesconto, montarPlanos, criarToken, lerToken, diaBR, redeDoIp } from '../pix-worker/worker.js';
 
 const SCHEMA = fs.readFileSync(new URL('../pix-worker/schema.sql', import.meta.url), 'utf8');
 const ORIGEM = 'https://contadorstrike.app';
@@ -63,9 +63,10 @@ beforeEach(() => {
 });
 afterEach(() => { globalThis.fetch = fetchOriginal; });
 
-async function chamar(metodo, caminho, { corpo, token, origem = ORIGEM } = {}) {
+async function chamar(metodo, caminho, { corpo, token, origem = ORIGEM, ip } = {}) {
   const headers = { 'Content-Type': 'application/json' };
   if (origem) headers.Origin = origem;
+  if (ip) headers['CF-Connecting-IP'] = ip;
   if (token) headers.Authorization = `Bearer ${token}`;
   const r = await worker.fetch(new Request(`https://pix.test${caminho}`, { method: metodo, headers, body: corpo ? JSON.stringify(corpo) : undefined }), env);
   const txt = await r.text();
@@ -124,6 +125,7 @@ test('token: vale 30 dias, não aceita assinatura trocada', async () => {
   assert.equal(await lerToken('outro', t, 1000), null);
   assert.equal(await lerToken('s', t.replace('ARQUEIRO', 'TROVAO'), 1000), null);
   assert.equal(await lerToken('s', t, 31 * 86_400_000), null);
+  assert.equal(await lerToken('s', t, 1000, 'outra-senha'), null);
 });
 
 // ---------- administrador ----------
@@ -150,6 +152,39 @@ test('login: senha errada recusa e bloqueia depois de 8 erros na hora', async ()
   await criarParceiro();
   for (let i = 0; i < 8; i++) assert.equal((await chamar('POST', '/parceiro/entrar', { corpo: { cupom: 'ARQUEIRO', senha: 'errada' } })).status, 401);
   assert.equal((await chamar('POST', '/parceiro/entrar', { corpo: { cupom: 'ARQUEIRO', senha: 'segredo1' } })).status, 429);
+});
+
+test('login: quem erra de propósito em outra conexão não trava o divulgador', async () => {
+  await criarParceiro();
+  const tentar = (senha, ip) => chamar('POST', '/parceiro/entrar', { ip, corpo: { cupom: 'ARQUEIRO', senha } });
+  for (let i = 0; i < 9; i++) await tentar('errada', '203.0.113.9');
+  assert.equal((await tentar('segredo1', '203.0.113.9')).status, 429);
+  assert.equal((await tentar('segredo1', '198.51.100.7')).status, 200);
+  // ataque espalhado por muitas conexões: ainda há um teto por cupom
+  for (let i = 0; i < 200; i++) await tentar('errada', `10.0.${i >> 8}.${i & 255}`);
+  assert.equal((await tentar('errada', '192.0.2.1')).status, 429);
+});
+
+test('conexão IPv6 conta pela rede da casa (/64)', () => {
+  assert.equal(redeDoIp('2804:14c:1:2:aaaa::1'), redeDoIp('2804:014c:1:2:bbbb:0:0:9'));
+  assert.notEqual(redeDoIp('2804:14c:1:2::1'), redeDoIp('2804:14c:1:3::1'));
+  assert.equal(redeDoIp('2804::1'), '2804:0:0:0');
+  assert.equal(redeDoIp('203.0.113.9'), '203.0.113.9');
+});
+
+test('trocar a senha encerra os logins antigos (pelo dono ou pelo divulgador)', async () => {
+  await criarParceiro();
+  const situacao = async (token) => (await chamar('GET', '/parceiro/painel', { token })).status;
+  const a = await entrar();
+  await criarParceiro({ senha: undefined, comissao: 35 }); // editar sem trocar a senha não derruba
+  assert.equal(await situacao(a), 200);
+  await criarParceiro({ senha: 'segredo2' });
+  assert.equal(await situacao(a), 401);
+
+  const b = await entrar('segredo2');
+  const c = await entrar('segredo2');
+  const novo = (await chamar('POST', '/parceiro/senha', { token: b, corpo: { atual: 'segredo2', nova: 'segredo3' } })).dados.token;
+  assert.deepEqual([await situacao(b), await situacao(c), await situacao(novo)], [401, 401, 200]);
 });
 
 test('login: divulgador desativado não entra e token antigo para de valer', async () => {
@@ -731,9 +766,31 @@ test('apagar cupom: só o dono, sem vendas nem repasses', async () => {
   assert.equal((await chamar('GET', '/planos?cupom=ARQUEIRO')).dados.cupom, null);
 });
 
+test('venda no instante em que o dono troca o nome ou apaga o cupom não se perde', async () => {
+  // roda `acao` no último momento antes de a venda ser gravada
+  const noInstante = (acao) => {
+    const original = env.DB.prepare;
+    env.DB.prepare = (sql) => {
+      if (!/INTO vendas/.test(sql)) return original(sql);
+      env.DB.prepare = original;
+      return { bind: (...a) => ({ run: async () => { await acao(); return original(sql).bind(...a).run(); } }) };
+    };
+  };
+  const vendas = () => env.DB.raw.prepare('SELECT cupom, origem, comissao_valor AS c FROM vendas ORDER BY pagamento').all().map((v) => ({ ...v }));
+  await criarParceiro();
+  noInstante(() => renomear('ARQUEIRO', 'FLECHA'));
+  await vender({ cupom: 'ARQUEIRO' });
+  assert.deepEqual(vendas(), [{ cupom: 'FLECHA', origem: 'cupom', c: 4.47 }]);
+
+  await criarParceiro({ cupom: 'OUTRO', nome: 'Outro' });
+  noInstante(() => apagarCupom('OUTRO'));
+  await vender({ cupom: 'OUTRO' });
+  assert.deepEqual(vendas()[1], { cupom: '', origem: 'direta', c: 0 });
+});
+
 test('apagar e criar de novo o mesmo cupom: o login antigo não abre o painel da pessoa nova', async () => {
   await criarParceiro();
-  const antiga = await criarToken(env.SESSAO_SEGREDO, 'ARQUEIRO', Date.now() - 60_000);
+  const antiga = await entrar();
   await renomear('ARQUEIRO', 'FLECHA');
   await apagarCupom('FLECHA');
   assert.equal((await criarParceiro({ nome: 'Outra pessoa', senha: 'segredo2' })).status, 200);

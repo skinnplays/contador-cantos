@@ -48,7 +48,8 @@ const VALIDADE_MIN = 30;
 const DIAS_LINK = 30;
 const DIA_MS = 86_400_000;
 const SESSAO_DIAS = 30;
-const MAX_TENTATIVAS = 8; // erros de senha por cupom por hora
+const MAX_TENTATIVAS = 8; // erros de senha por cupom, em cada conexão, por hora
+const MAX_TENTATIVAS_CUPOM = 200; // e somando todas as conexões (o cupom é público: baixo demais deixaria um estranho travar o login)
 const PBKDF2_VOLTAS = 10_000; // leve: o plano grátis do Workers tem pouco tempo de CPU
 const MP = 'https://api.mercadopago.com/v1/payments';
 // planos de fábrica; o que o dono mudar no admin fica no D1 e vale por cima destes.
@@ -100,27 +101,20 @@ export function comDesconto(preco, pct) {
 
 /**
  * Preços dos planos à venda. `parceiro` (linha do D1) dá o desconto em % nos planos com dias (o
- * avulso não tem desconto); sem ele, vale a lista CUPONS do wrangler.toml (modo antigo, só o
- * pacote). `cupom` volta preenchido quando o cupom é de um divulgador válido, mesmo sem desconto.
+ * avulso não tem desconto). `cupom` volta preenchido quando o cupom é de um divulgador válido, mesmo sem desconto.
  * Os campos video, pacote e pacoteCheio continuam para o app antigo.
  */
 export function precos(env, cupomPedido, parceiro, planos = montarPlanos(env)) {
   const nome = normCupom(cupomPedido);
   let cupom = null;
   let desc = 0;
-  let fixoPacote = null;
   if (parceiro && nome && parceiro.cupom === nome) {
     cupom = nome;
     desc = Math.min(90, Math.max(0, Number(parceiro.desconto) || 0));
-  } else {
-    let cupons = {};
-    try { cupons = JSON.parse(env.CUPONS || '{}'); } catch { /* sem cupons */ }
-    if (nome && Number(cupons[nome]) > 0) { cupom = nome; fixoPacote = Number(cupons[nome]); }
   }
   const lista = planos.filter((p) => p.ativo).map((p) => {
     let preco = p.preco;
     if (p.dias > 0 && desc > 0) preco = comDesconto(p.preco, desc);
-    if (p.id === 'pacote' && fixoPacote) preco = Math.min(fixoPacote, p.preco);
     return { id: p.id, nome: p.nome, dias: p.dias, aparelhos: p.aparelhos, cheio: p.preco, preco };
   });
   const achar = (id) => lista.find((p) => p.id === id);
@@ -195,16 +189,19 @@ async function hmac(segredo, txt) {
   const k = await crypto.subtle.importKey('raw', enc.encode(segredo), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return b64url(await crypto.subtle.sign('HMAC', k, enc.encode(txt)));
 }
-/** token do divulgador: CUPOM.validade.assinatura */
-export async function criarToken(segredo, cupom, agora = Date.now()) {
+/**
+ * token do divulgador: CUPOM.validade.assinatura. `marca` (o sal da senha, novo a cada troca) entra na
+ * assinatura: trocar a senha encerra os logins abertos, e cupom recriado não aceita o login de antes.
+ */
+export async function criarToken(segredo, cupom, agora = Date.now(), marca = '') {
   const exp = agora + SESSAO_DIAS * DIA_MS;
-  return `${cupom}.${exp}.${await hmac(segredo, `${cupom}.${exp}`)}`;
+  return `${cupom}.${exp}.${await hmac(segredo, `${cupom}.${exp}.${marca}`)}`;
 }
-export async function lerToken(segredo, token, agora = Date.now()) {
+export async function lerToken(segredo, token, agora = Date.now(), marca = '') {
   const [cupom, exp, sig] = String(token || '').split('.');
   if (!normCupom(cupom) || !/^\d+$/.test(exp || '') || !sig) return null;
   if (Number(exp) < agora) return null;
-  return igual(sig, await hmac(segredo, `${cupom}.${exp}`)) ? cupom : null;
+  return igual(sig, await hmac(segredo, `${cupom}.${exp}.${marca}`)) ? cupom : null;
 }
 
 // ---------- banco ----------
@@ -236,14 +233,17 @@ async function buscarPagamento(env, id) {
  */
 async function registrarVenda(env, { pg, meta, produto }) {
   if (!env.DB || pg.status !== 'approved') return false;
-  const p = await acharParceiro(env, normCupom(meta.parceiro));
-  const cupom = p?.cupom || '';
+  const cupom = normCupom(meta.parceiro);
   const valor = reais2(pg.transaction_amount);
-  const pct = p ? Number(p.comissao) || 0 : 0;
   const quando = Date.parse(pg.date_approved || '') || Date.now();
-  const r = await env.DB.prepare('INSERT OR IGNORE INTO vendas (pagamento, cupom, produto, valor, comissao_pct, comissao_valor, origem, em, dia) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .bind(String(pg.id), cupom, produto, valor, pct, reais2(valor * pct / 100), !cupom ? 'direta' : meta.origem === 'link' ? 'link' : 'cupom',
-      new Date(quando).toISOString(), diaBR(quando))
+  // acha o divulgador (nome de hoje ou antigo) no mesmo comando que grava: se o dono trocar o nome ou
+  // apagar o cupom neste instante, a venda não fica presa a um nome que não existe mais
+  const r = await env.DB.prepare(`INSERT OR IGNORE INTO vendas (pagamento, cupom, produto, valor, comissao_pct, comissao_valor, origem, em, dia)
+      SELECT ?, COALESCE(p.cupom, ''), ?, v.valor, COALESCE(p.comissao, 0), ROUND(v.valor * COALESCE(p.comissao, 0) / 100, 2),
+        CASE WHEN p.cupom IS NULL THEN 'direta' ELSE ? END, ?, ?
+      FROM (SELECT ? AS valor) v LEFT JOIN parceiros p ON p.cupom = COALESCE(
+        (SELECT cupom FROM parceiros WHERE cupom = ?), (SELECT cupom FROM cupons_antigos WHERE antigo = ?))`)
+    .bind(String(pg.id), produto, meta.origem === 'link' ? 'link' : 'cupom', new Date(quando).toISOString(), diaBR(quando), valor, cupom, cupom)
     .run();
   return (r?.meta?.changes ?? 0) > 0;
 }
@@ -364,6 +364,16 @@ export const resumoCodigo = (codigo, p) => ({
  * Limite de pedidos por IP (Rate Limiting da Cloudflare, bindings LIMITE e LIMITE_LEVE no wrangler.toml):
  * segura robôs chutando códigos, senhas ou gerando Pix sem parar. Sem o binding (testes), não limita.
  */
+/** IPv6: a casa inteira (/64) conta como uma conexão, senão bastaria trocar o final do endereço. */
+export const redeDoIp = (ip) => {
+  const s = String(ip || 'sem-ip');
+  if (!s.includes(':')) return s;
+  const [ini, fim] = s.split('::');
+  const a = ini ? ini.split(':') : [];
+  const b = fim ? fim.split(':') : [];
+  const cheio = fim === undefined ? a : [...a, ...Array(Math.max(0, 8 - a.length - b.length)).fill('0'), ...b];
+  return cheio.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, '').toLowerCase()).join(':');
+};
 async function dentroDoLimite(limitador, req, grupo) {
   if (!limitador) return true;
   const ip = req.headers.get('CF-Connecting-IP') || 'sem-ip';
@@ -570,18 +580,20 @@ export default {
           if (rota('POST', '/admin/parceiro/apagar')) {
             const cupom = normCupom((await corpo()).cupom);
             if (!cupom || !(await env.DB.prepare('SELECT cupom FROM parceiros WHERE cupom = ?').bind(cupom).first())) return json({ erro: 'Divulgador não encontrado.' }, 404);
-            const s = await saldo(env, cupom);
-            if (s.vendas > 0 || s.repassado > 0) {
+            const sql = (txt, ...args) => env.DB.prepare(txt).bind(...args);
+            const apagado = 'WHERE cupom = ? AND NOT EXISTS (SELECT 1 FROM parceiros WHERE cupom = ?)';
+            // confere e apaga na mesma transação: uma venda que chegue agora não se perde
+            const [r] = await env.DB.batch([
+              sql(`DELETE FROM parceiros WHERE cupom = ? AND NOT EXISTS (SELECT 1 FROM vendas WHERE cupom = ? AND ${VALE})
+                AND NOT EXISTS (SELECT 1 FROM repasses WHERE cupom = ?)`, cupom, cupom, cupom),
+              // só sobram vendas estornadas: ficam no registro, sem divulgador
+              sql(`UPDATE vendas SET cupom = '', origem = 'direta', comissao_pct = 0, comissao_valor = 0 ${apagado}`, cupom, cupom),
+              sql(`DELETE FROM cliques ${apagado}`, cupom, cupom),
+              sql(`DELETE FROM cupons_antigos ${apagado}`, cupom, cupom),
+            ]);
+            if (!r.meta.changes) {
               return json({ erro: `${cupom} tem vendas ou pagamentos registrados e não pode ser apagado, para não perder as contas. Em Editar, mude a situação para Desativado.` }, 409);
             }
-            const sql = (txt) => env.DB.prepare(txt).bind(cupom);
-            await env.DB.batch([
-              // só sobram vendas estornadas: ficam no registro, sem divulgador
-              sql("UPDATE vendas SET cupom = '', origem = 'direta', comissao_pct = 0, comissao_valor = 0 WHERE cupom = ? AND estornado IS NOT NULL"),
-              sql('DELETE FROM cliques WHERE cupom = ?'),
-              sql('DELETE FROM cupons_antigos WHERE cupom = ?'),
-              sql('DELETE FROM parceiros WHERE cupom = ?'),
-            ]);
             return json({ ok: true });
           }
           if (rota('GET', '/admin/planos')) {
@@ -740,22 +752,25 @@ export default {
           if (!pedido || !b.senha) return json({ erro: errado }, 401);
           const p = await parceiroAtivo(env, pedido); // aceita o nome antigo do cupom
           const cupom = p?.cupom || pedido;
-          const chave = `login:${cupom}:${Math.floor(Date.now() / 3_600_000)}`;
-          const erros = Number(await env.PASSES.get(chave)) || 0;
-          if (erros >= MAX_TENTATIVAS) return json({ erro: 'Muitas tentativas erradas. Espere 1 hora e tente de novo.' }, 429);
+          // o limite curto é por conexão: quem erra de propósito não trava o login do dono do cupom
+          const total = `login:${cupom}:${Math.floor(Date.now() / 3_600_000)}`;
+          const chave = `${total}:${(await sha256(redeDoIp(req.headers.get('CF-Connecting-IP')))).slice(0, 16)}`;
+          const [erros, errosCupom] = (await Promise.all([env.PASSES.get(chave), env.PASSES.get(total)])).map((n) => Number(n) || 0);
+          if (erros >= MAX_TENTATIVAS || errosCupom >= MAX_TENTATIVAS_CUPOM) return json({ erro: 'Muitas tentativas erradas. Espere 1 hora e tente de novo.' }, 429);
           const ok = p?.senha_hash && igual((await hashSenha(b.senha, p.senha_sal)).hash, p.senha_hash);
           if (!ok) {
-            await env.PASSES.put(chave, String(erros + 1), { expirationTtl: 3700 });
+            await Promise.all([
+              env.PASSES.put(chave, String(erros + 1), { expirationTtl: 3700 }),
+              env.PASSES.put(total, String(errosCupom + 1), { expirationTtl: 3700 }),
+            ]);
             return json({ erro: errado }, 401);
           }
-          return json({ token: await criarToken(env.SESSAO_SEGREDO, cupom), cupom, nome: p.nome });
+          return json({ token: await criarToken(env.SESSAO_SEGREDO, cupom, Date.now(), p.senha_sal), cupom, nome: p.nome });
         }
 
-        const logado = await parceiroAtivo(env, await lerToken(env.SESSAO_SEGREDO, bearer));
+        const logado = await parceiroAtivo(env, normCupom(bearer.split('.')[0]));
         const cupom = logado?.cupom;
-        // cupom apagado e criado de novo para outra pessoa: o login de antes não abre o painel dela
-        const entrouEm = Number(bearer.split('.')[1]) - SESSAO_DIAS * DIA_MS;
-        if (!cupom || entrouEm < Date.parse(logado.criado)) return json({ erro: 'Entre de novo com seu cupom e senha.' }, 401);
+        if (!cupom || !(await lerToken(env.SESSAO_SEGREDO, bearer, Date.now(), logado.senha_sal))) return json({ erro: 'Entre de novo com seu cupom e senha.' }, 401);
 
         if (rota('GET', '/parceiro/painel')) {
           const hoje = diaBR();
@@ -771,7 +786,8 @@ export default {
           const h = await hashSenha(b.nova);
           // senha escolhida por ele: o dono não vê (apaga a cópia)
           await env.DB.prepare('UPDATE parceiros SET senha_hash = ?, senha_sal = ?, senha_cifrada = NULL WHERE cupom = ?').bind(h.hash, h.sal, cupom).run();
-          return json({ ok: true });
+          // os outros celulares saem; este continua com o login novo
+          return json({ ok: true, token: await criarToken(env.SESSAO_SEGREDO, cupom, Date.now(), h.sal) });
         }
         return json({ erro: 'não encontrado' }, 404);
       }

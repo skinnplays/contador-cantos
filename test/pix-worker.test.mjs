@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { precos, normalizarCodigo } from '../pix-worker/worker.js';
 
-const env = { PRECO_VIDEO: '1', PRECO_PACOTE: '19.90', CUPONS: '{"ARQUEIRO": 14.90}' };
+const env = { PRECO_VIDEO: '1', PRECO_PACOTE: '19.90' };
 
 test('preços sem cupom', () => {
   const p = precos(env, '');
@@ -11,13 +11,15 @@ test('preços sem cupom', () => {
 });
 
 test('cupom do parceiro baixa só o pacote, sem diferenciar maiúsculas', () => {
-  const p = precos(env, ' arqueiro ');
+  const p = precos(env, ' arqueiro ', { cupom: 'ARQUEIRO', desconto: 25 });
   assert.deepEqual([p.video, p.pacoteCheio, p.pacote, p.cupom], [1, 19.9, 14.9, 'ARQUEIRO']);
 });
 
-test('cupom desconhecido ou lista quebrada não dá desconto', () => {
-  assert.equal(precos(env, 'XYZ').pacote, 19.9);
-  assert.equal(precos({ ...env, CUPONS: '{quebrado' }, 'ARQUEIRO').pacote, 19.9);
+test('cupom sem cadastro não dá desconto, nem com a lista fixa de antigamente', () => {
+  for (const e of [env, { ...env, CUPONS: '{"ARQUEIRO": 14.90}' }]) {
+    const p = precos(e, 'ARQUEIRO');
+    assert.deepEqual([p.pacote, p.cupom], [19.9, null]);
+  }
 });
 
 test('código aceita com ou sem STRIKE-, minúsculas e espaços', () => {
