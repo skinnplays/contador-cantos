@@ -9,6 +9,7 @@
 //   GET  /pix/:id?ap=..&k=.. situação (k = chave devolvida ao criar); se for plano com dias pago, devolve o código
 //   POST /passe              ativa/confere um código {codigo, aparelho}
 //   POST /clique             alguém abriu o link de um divulgador {cupom, aparelho}
+//   POST /uso                o app foi aberto hoje neste celular {aparelho, sistema, instalado} (conta celulares únicos)
 //   POST /mp/aviso           aviso do Mercado Pago (pagamento mudou): registra a venda
 //   POST /parceiro/entrar    login do divulgador {cupom, senha} -> {token}
 //   GET  /parceiro/painel    números do divulgador (?de=AAAA-MM-DD&ate=AAAA-MM-DD)
@@ -21,6 +22,7 @@
 //   POST /admin/plano        edita um plano {id, nome, preco, dias, aparelhos, ativo}
 //   POST /admin/repasse      registra um pagamento feito ao divulgador {cupom, valor, obs}
 //   GET  /admin/vendas?cupom=X  vendas de um divulgador (cupom vazio = vendas diretas, sem divulgador)
+//   GET  /admin/uso          celulares únicos: hoje, 7 e 30 dias, total, por sistema e por dia
 //   POST /admin/cortesia     gera código grátis {obs, dias|null, aparelhos|null, videos|null} (null = sem limite)
 //   GET  /admin/cortesias    códigos cortesia com uso
 //   POST /admin/cortesia/cancelar  {codigo}
@@ -393,6 +395,34 @@ async function dentroDoLimite(limitador, req, grupo) {
   try { return (await limitador.limit({ key: `${grupo}:${ip}` })).success; } catch (e) { console.error("limite falhou:", e?.message || e); return true; }
 }
 
+// ---------- celulares únicos ----------
+const SISTEMAS = ['android', 'iphone', 'outro'];
+/** Marca que o celular usou o app hoje. Repetir no mesmo dia não conta de novo. */
+async function registrarUso(env, b, hoje = diaBR()) {
+  const ap = (await sha256(`uso:${b.aparelho}`)).slice(0, 32);
+  // as duas linhas vão juntas (transação): dois avisos ao mesmo tempo não contam dobrado
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO uso_dia (dia, unicos, novos)
+      SELECT ?, 1, NOT EXISTS (SELECT 1 FROM aparelhos WHERE aparelho = ?)
+      WHERE NOT EXISTS (SELECT 1 FROM aparelhos WHERE aparelho = ? AND ultimo >= ?)
+      ON CONFLICT (dia) DO UPDATE SET unicos = unicos + 1, novos = novos + excluded.novos`).bind(hoje, ap, ap, hoje),
+    env.DB.prepare(`INSERT INTO aparelhos (aparelho, sistema, instalado, primeiro, ultimo) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (aparelho) DO UPDATE SET instalado = MAX(instalado, excluded.instalado),
+        dias = dias + (excluded.ultimo > ultimo), ultimo = MAX(ultimo, excluded.ultimo)`)
+      .bind(ap, SISTEMAS.includes(b.sistema) ? b.sistema : 'outro', b.instalado === true ? 1 : 0, hoje, hoje),
+  ]);
+}
+async function resumoUso(env, agora = Date.now()) {
+  const ini = (n) => diaBR(agora - (n - 1) * DIA_MS);
+  const periodo = async (de) => env.DB.prepare(`SELECT COUNT(*) AS celulares, COALESCE(SUM(primeiro >= ?), 0) AS novos,
+    COALESCE(SUM(sistema = 'android'), 0) AS android, COALESCE(SUM(sistema = 'iphone'), 0) AS iphone, COALESCE(SUM(sistema = 'outro'), 0) AS outro,
+    COALESCE(SUM(instalado), 0) AS instalado, COALESCE(SUM(dias > 1), 0) AS voltaram, MIN(primeiro) AS desde
+    FROM aparelhos WHERE ultimo >= ?`).bind(de, de).first();
+  const [hoje, d7, d30, total] = await Promise.all([periodo(ini(1)), periodo(ini(7)), periodo(ini(30)), periodo('')]);
+  const porDia = (await env.DB.prepare('SELECT dia, unicos, novos FROM uso_dia WHERE dia >= ? ORDER BY dia').bind(ini(30)).all()).results;
+  return { dia: ini(1), desde: total.desde, hoje, d7, d30, total, porDia };
+}
+
 // ---------- histórico na nuvem (Strike Pro) ----------
 // A conta é o código STRIKE (no celular que entrou com ele). Cada roda vai pela assinatura dela
 // (tempo|cantos|1º canto|último canto): corrigir o nome da ave troca a roda, não duplica.
@@ -508,7 +538,9 @@ export default {
 
     // consultas (preços, situação do Pix a cada 3 s) têm folga; o resto (gerar Pix, códigos, senhas) é mais justo
     const consulta = req.method === 'GET' && (url.pathname === '/planos' || /^\/pix\/\d+$/.test(url.pathname));
-    if (!(await dentroDoLimite(consulta ? env.LIMITE_LEVE : env.LIMITE, req, consulta ? 'consulta' : 'acao'))) {
+    // aviso de uso: cota própria e folgada (muitos celulares abrem o app juntos no Wi-Fi do clube)
+    const uso = req.method === 'POST' && url.pathname === '/uso';
+    if (!(await dentroDoLimite(consulta || uso ? env.LIMITE_LEVE : env.LIMITE, req, uso ? 'uso' : consulta ? 'consulta' : 'acao'))) {
       return json({ erro: 'Muitas tentativas. Espere um minuto e tente de novo.' }, 429);
     }
 
@@ -517,7 +549,7 @@ export default {
 
     try {
       // ---------- divulgadores ----------
-      if (url.pathname.startsWith('/parceiro/') || url.pathname.startsWith('/admin/') || url.pathname === '/clique') {
+      if (url.pathname.startsWith('/parceiro/') || url.pathname.startsWith('/admin/') || url.pathname === '/clique' || uso) {
         if (!env.DB) return json({ erro: 'painel não configurado' }, 503);
 
         if (rota('POST', '/clique')) {
@@ -528,6 +560,13 @@ export default {
           if (!cupom) return json({ ok: false });
           await env.DB.prepare('INSERT OR IGNORE INTO cliques (cupom, aparelho, dia) VALUES (?, ?, ?)')
             .bind(cupom, (await sha256(`${cupom}:${b.aparelho}`)).slice(0, 32), diaBR()).run();
+          return json({ ok: true });
+        }
+
+        if (uso) {
+          const b = await corpo();
+          if (!aparelhoOk(b?.aparelho)) return json({ erro: 'dados inválidos' }, 400);
+          await registrarUso(env, b);
           return json({ ok: true });
         }
 
@@ -696,6 +735,7 @@ export default {
             await env.PASSES.put(`passe:${codigo}`, JSON.stringify(passe));
             return json({ ok: true, codigo });
           }
+          if (rota('GET', '/admin/uso')) return json(await resumoUso(env));
           if (rota('GET', '/admin/vendas')) {
             const cupom = normCupom(url.searchParams.get('cupom'));
             const vendas = (await env.DB.prepare('SELECT pagamento, em, produto, valor, comissao_valor AS comissao, origem, estornado FROM vendas WHERE cupom = ? ORDER BY em DESC LIMIT 200').bind(cupom).all()).results;

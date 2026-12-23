@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   hostDeTeste, escolherPixApi, pedidoPixTeste, textoLiberar, textoPreviaGratis, lerPrecos,
   mensagemCodigo, novoPendente, lerPendente, situacaoPendente, nuncaVence, limitado, passeVale, textoPasse, textoComprar,
+  deveAvisarUso, diaBR, ehRobo,
 } from '../cobranca.js';
 
 const OFICIAL = 'https://contador-strike-pix.contadorstrike.workers.dev';
@@ -178,4 +179,15 @@ test('cupom do link: com ou sem acento dá no mesmo, igual ao servidor', async (
     assert.equal(normCupom(txt), certo);
     assert.equal(servidor(txt), certo);
   }
+});
+
+test('celulares únicos: avisa uma vez por dia, e de novo só se instalou; robô fica de fora', () => {
+  assert.equal(deveAvisarUso(null, '2026-12-22', false), true);
+  assert.equal(deveAvisarUso('2026-12-22|0', '2026-12-22', false), false);
+  assert.equal(deveAvisarUso('2026-12-22|0', '2026-12-22', true), true);
+  assert.equal(deveAvisarUso('2026-12-22|1', '2026-12-22', false), false);
+  assert.equal(deveAvisarUso('2026-12-21|1', '2026-12-22', true), true);
+  assert.equal(diaBR(Date.parse('2026-12-23T02:59:00Z')), '2026-12-22');
+  assert.equal(ehRobo({ userAgent: 'Mozilla/5.0 (compatible; Googlebot/2.1)' }), true);
+  assert.equal(ehRobo({ userAgent: 'Mozilla/5.0 (Linux; Android 14) Chrome/140 Mobile' }), false);
 });

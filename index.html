@@ -89,6 +89,7 @@
         notifyButton: { enable: false },
       });
       window.OneSignalReady = OneSignal;
+      window.dispatchEvent(new Event('onesignal-pronto'));
     });
   </script>
 </head>
@@ -101,6 +102,7 @@
       </div>
       <div class="top-actions">
         <button type="button" id="install" class="install" hidden>⬇ Instalar</button>
+        <button type="button" id="sino" class="help-btn sino" aria-label="Receber avisos" title="Receber avisos" hidden>🔔<span class="sino-txt"> Avisos</span></button>
         <button type="button" id="sound" class="help-btn sound-btn" aria-pressed="false" aria-label="Som do toque" title="Som ao marcar canto">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path class="spk" d="M4 9h4l5-4v14l-5-4H4z"/><path class="on" d="M16.5 8.5a5 5 0 010 7M19 6a8.5 8.5 0 010 12"/><path class="off" d="M16.5 9.5l5 5M21.5 9.5l-5 5"/></svg>
         </button>
@@ -269,8 +271,8 @@
     <form method="dialog">
       <p class="offer-result" id="pushResult"></p>
       <p class="offer-tag">Criatório Strike</p>
-      <h2 class="offer-name">🔔 Quer receber dicas e ofertas?</h2>
-      <p class="offer-text">Avisamos no celular sobre cuidados com o seu pássaro e promoções de rações e suplementos. No máximo 1 ou 2 por semana, e você pode desativar quando quiser.</p>
+      <h2 class="offer-name" tabindex="-1" autofocus>🔔 Quer receber cupons e dicas?</h2>
+      <p class="offer-text">Receba no celular cupons de desconto do Strike Pro, dicas de cuidados e promoções para o seu pássaro. No máximo 1 ou 2 por semana, e você pode desativar quando quiser.</p>
       <p class="push-privacy"><a href="privacidade.html" target="_blank" rel="noopener">Política de privacidade</a></p>
       <div class="row">
         <button type="button" id="pushNo" class="btn ghost">Agora não</button>

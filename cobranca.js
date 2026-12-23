@@ -39,6 +39,20 @@ export function novoRef(anterior, cupom, agora = Date.now()) {
   return { cupom, em: agora, ...(antes.length ? { antes } : {}) };
 }
 
+/** Dia no horário de Brasília (AAAA-MM-DD), igual ao do servidor. */
+export const diaBR = (ms = Date.now()) => new Date(ms - 3 * 3_600_000).toISOString().slice(0, 10);
+
+/**
+ * Contagem de celulares únicos: avisar o servidor agora? `marca` = último aviso aceito ("2026-12-22|1").
+ * Uma vez por dia; e mais uma se no mesmo dia a pessoa passou a usar o app instalado.
+ */
+export function deveAvisarUso(marca, dia, instalado) {
+  const [d, i] = String(marca || '').split('|');
+  return d !== dia || (instalado && i !== '1');
+}
+/** Robô de busca ou de teste: não é celular de ninguém. */
+export const ehRobo = (nav) => !!nav?.webdriver || /bot|crawl|spider|headless|lighthouse/i.test(nav?.userAgent || '');
+
 /** O que fazer com ?pix= no endereço: 'limpar', 'salvar' (só em host de teste) ou nada (null). */
 export function pedidoPixTeste(hostname, param) {
   if (param === '0') return 'limpar';

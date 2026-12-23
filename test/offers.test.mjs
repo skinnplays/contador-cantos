@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pickOffer, PRODUCTS, PESOS } from '../offers.js';
+import { pickOffer, PRODUCTS, PESOS, podeConvidar } from '../offers.js';
 
 const P = [
   { id: 'a', durations: [15], tiers: ['saude'] },
@@ -45,4 +45,14 @@ test('sugestões: só um produto possível continua aparecendo', () => {
 test('sugestões: todo peso aponta para um produto que existe', () => {
   const ids = new Set(PRODUCTS.map((p) => p.id));
   for (const id of Object.keys(PESOS)) assert.ok(ids.has(id), id);
+});
+
+test('convite de notificação: 1 vez por dia e 3 dias depois de um "Agora não"', () => {
+  const h = 3_600_000;
+  const agora = new Date(2026, 11, 22, 10, 0).getTime();
+  assert.equal(podeConvidar(0, 0, agora), true);
+  assert.equal(podeConvidar(agora - 2 * h, 0, agora), false); // já apareceu hoje
+  assert.equal(podeConvidar(agora - 12 * h, 0, agora), true); // apareceu ontem à noite
+  assert.equal(podeConvidar(agora - 48 * h, agora - 48 * h, agora), false);
+  assert.equal(podeConvidar(agora - 73 * h, agora - 73 * h, agora), true);
 });

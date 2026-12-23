@@ -91,6 +91,18 @@ button { font: inherit; color: inherit; touch-action: manipulation; }
   background: var(--accent); color: var(--accent-ink); white-space: nowrap;
 }
 .install[hidden] { display: none; }
+/* sino: com o Instalar à mostra fica só o ícone. Antes de instalar, o botão de som sai para dar espaço
+   (menos para quem já ligou o som, que precisa poder desligar; aí, em tela estreita, sai o sino) */
+.sino { font-size: .85rem; }
+.sino[hidden] { display: none; }
+.sino-txt { display: none; }
+.install:not([hidden]) ~ .sound-btn[aria-pressed="false"] { display: none; }
+@media (max-width: 389px) { .top-actions:has(.sound-btn[aria-pressed="true"]) .install:not([hidden]) + .sino { display: none; } }
+#push .offer-name:focus { outline: none; }
+@media (min-width: 390px) {
+  .install[hidden] + .sino { width: auto; padding: 0 12px; border-radius: 999px; font-size: .78rem; font-weight: 700; white-space: nowrap; }
+  .install[hidden] + .sino .sino-txt { display: inline; white-space: pre; }
+}
 .steps { margin: 0 0 12px; padding-left: 20px; line-height: 1.5; }
 
 /* passo a passo com desenhos das telas */

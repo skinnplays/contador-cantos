@@ -2,7 +2,7 @@ import * as L from './logic.js';
 import * as H from './history.js';
 import * as CB from './cobranca.js';
 import * as N from './nuvem.js';
-import { pickOffer, tierFor, SPECIES } from './offers.js';
+import { pickOffer, tierFor, SPECIES, podeConvidar } from './offers.js';
 import * as R from './resultado.js';
 import { renderArt, renderHistoryCard, renderRoundCard, canvasToFile } from './share.js';
 import { ilu } from './install-art.js';
@@ -924,6 +924,35 @@ var carencia = (() => {
 const lerAparelho = () => { try { return localStorage.getItem('contador-cantos.aparelho') || ''; } catch { return ''; } };
 const baseApi = () => { try { return CB.escolherPixApi(location.hostname, localStorage.getItem('contador-cantos.pix-api') || '', CB.PIX_API); } catch { return ''; } };
 const guardarPasseDe = (p, d) => localStorage.setItem(PASSE_KEY, JSON.stringify({ ...p, expira: d.expira, usos: d.usos ?? null, restam: d.restam ?? null }));
+// Celulares únicos: uma vez por dia, com internet, avisa que este celular usou o app. Vai só um código
+// aleatório, o sistema e se está instalado. Sem resposta, tenta de novo quando o app voltar à tela.
+let avisandoUso = false;
+async function avisarUso() {
+  if (avisandoUso || document.visibilityState !== 'visible' || !navigator.onLine || CB.ehRobo(navigator)) return;
+  const MARCA = 'contador-cantos.uso';
+  avisandoUso = true;
+  try {
+    const base = baseApi();
+    if (!/^https:\/\//.test(base) || (CB.hostDeTeste(location.hostname) && base === CB.PIX_API)) return; // teste não entra na conta
+    const dia = CB.diaBR();
+    const instalado = isInstalled();
+    if (!CB.deveAvisarUso(localStorage.getItem(MARCA), dia, instalado)) return;
+    let ap = lerAparelho();
+    if (!ap) {
+      ap = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      localStorage.setItem('contador-cantos.aparelho', ap);
+    }
+    const r = await fetch(`${base}/uso`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: true,
+      body: JSON.stringify({ aparelho: ap, sistema: systemName, instalado }),
+    });
+    if (r.ok) localStorage.setItem(MARCA, `${dia}|${instalado ? 1 : 0}`);
+  } catch { /* sem internet ou sem armazenamento: fica para depois */ } finally { avisandoUso = false; }
+}
+avisarUso();
+document.addEventListener('visibilitychange', avisarUso);
+window.addEventListener('online', avisarUso);
+
 // confere em silêncio, com internet, se o código ainda vale (cancelado por estorno some daqui); depois sincroniza a nuvem
 (async () => {
   const p = lerPasse();
@@ -1543,30 +1572,39 @@ $('arteShare').addEventListener('click', async () => {
 });
 
 // ---------- convite para notificações (OneSignal) ----------
-// Só pergunta depois de uma roda que NÃO mostrou produto (roda boa), se o aparelho
-// aceita notificações, se a pessoa ainda não decidiu e no máximo 1 vez por semana.
+// O cartão aparece ao abrir o app (ou ao voltar depois de um tempo) e no fim de uma roda que NÃO mostrou
+// produto: no máximo 1 vez por dia, e 3 dias depois de um "Agora não". O sino no topo abre quando a pessoa quiser.
 // O pedido oficial do celular só aparece se a pessoa tocar em "Quero receber".
 const PUSH_ASKED_KEY = 'contador-cantos.push-convite';
-const PUSH_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+const PUSH_NO_KEY = 'contador-cantos.push-recusou';
 const pushDlg = $('push');
-function pushEligible() {
+/** O aparelho aceita notificações e a pessoa ainda não permitiu nem bloqueou. */
+function pushPossivel() {
   const OS = window.OneSignalReady;
-  if (!OS) return false;
-  try {
-    if (!OS.Notifications.isPushSupported()) return false;
-    if (OS.Notifications.permissionNative !== 'default') return false;
-  } catch { return false; }
-  let last = 0;
-  try { last = Number(localStorage.getItem(PUSH_ASKED_KEY)) || 0; } catch { /* sem armazenamento */ }
-  return Date.now() - last > PUSH_INTERVAL_MS;
+  try { return !!OS && OS.Notifications.isPushSupported() && OS.Notifications.permissionNative === 'default'; } catch { return false; }
+}
+function pushEligible() {
+  if (!pushPossivel()) return false;
+  try { return podeConvidar(Number(localStorage.getItem(PUSH_ASKED_KEY)) || 0, Number(localStorage.getItem(PUSH_NO_KEY)) || 0); } catch { return false; }
+}
+function pushRecusou() { try { localStorage.setItem(PUSH_NO_KEY, String(Date.now())); } catch { /* sem armazenamento */ } }
+function abrirConvite(origem, frase = '') {
+  $('pushResult').textContent = frase;
+  $('pushResult').hidden = !frase;
+  track('push-convite-mostrou');
+  track(`push-convite-${origem}`);
+  if (origem !== 'sino') { try { localStorage.setItem(PUSH_ASKED_KEY, String(Date.now())); } catch { /* sem armazenamento */ } }
+  pushDlg.showModal();
 }
 function showPushInvite() {
   if (!pushEligible()) return;
-  try { localStorage.setItem(PUSH_ASKED_KEY, String(Date.now())); } catch { /* sem armazenamento */ }
-  $('pushResult').textContent = `Boa roda! ${s.events.length} cantos em ${s.durationMin} minutos.`;
-  track('push-convite-mostrou');
-  setTimeout(() => { if (!pushDlg.open && !offerDlg.open) pushDlg.showModal(); }, 1500);
+  const frase = `Boa roda! ${s.events.length} cantos em ${s.durationMin} minutos.`;
+  setTimeout(() => { if (!pushDlg.open && !offerDlg.open && pushEligible()) abrirConvite('fim-da-roda', frase); }, 1500);
 }
+function mostrarSino() { $('sino').hidden = !pushPossivel(); }
+window.addEventListener('onesignal-pronto', mostrarSino);
+mostrarSino();
+$('sino').addEventListener('click', () => { if (pushPossivel()) abrirConvite('sino'); else mostrarSino(); });
 $('pushYes').addEventListener('click', () => {
   track('push-convite-sim');
   pushDlg.close();
@@ -1574,10 +1612,11 @@ $('pushYes').addEventListener('click', () => {
   if (!OS) return;
   // precisa ser chamado direto no toque (exigência do iPhone)
   OS.Notifications.requestPermission()
-    .then(() => { if (OS.Notifications.permission) track('push-permitiu'); else track('push-negou'); })
-    .catch(() => {});
+    .then(() => { if (OS.Notifications.permission) track('push-permitiu'); else { track('push-negou'); pushRecusou(); } })
+    .catch(() => {})
+    .finally(mostrarSino);
 });
-$('pushNo').addEventListener('click', () => { track('push-convite-agora-nao'); pushDlg.close(); });
+$('pushNo').addEventListener('click', () => { track('push-convite-agora-nao'); pushRecusou(); pushDlg.close(); });
 
 function loop() {
   const now = Date.now();
@@ -1680,6 +1719,34 @@ if (!tourSeen() && !L.hasStarted(s)) {
     if (!anyOpen && !camAberta && !isTourOpen() && !L.hasStarted(s)) startTour(track);
   }, 700);
 }
+
+// ---------- convite de notificações ao abrir ----------
+// Fica de fora: a primeira visita (guia), a abertura em que aparece o aviso de instalar, roda começada,
+// câmera ou compra aberta, Pix pela metade e quem está digitando. Se não der agora, só na próxima abertura.
+const jaConhecia = tourSeen();
+let ultimoToque = 0;
+document.addEventListener('pointerdown', () => { ultimoToque = Date.now(); }, { capture: true, passive: true });
+function conviteLivre() {
+  return document.visibilityState === 'visible' && nudgeFree() && nudge.hidden && !camAberta && !pixPendente
+    && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
+}
+function convidarAoAbrir(tentativas = 8) {
+  if (!conviteLivre()) return;
+  // o OneSignal ainda carregando, ou a pessoa acabou de tocar na tela: espera um pouco
+  if (!window.OneSignalReady || Date.now() - ultimoToque < 1500) {
+    if (tentativas > 0) setTimeout(() => convidarAoAbrir(tentativas - 1), 1000);
+    return;
+  }
+  if (pushEligible()) abrirConvite('ao-abrir');
+}
+const vaiAvisarInstalar = !isInstalled() && nudgeAllowed() && !!installGuide().nudge;
+if (jaConhecia && !vaiAvisarInstalar) setTimeout(convidarAoAbrir, 1500);
+// o app instalado costuma só "voltar" em vez de abrir de novo: depois de 30 min fora, vale como abertura
+let saiuEm = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') { saiuEm = Date.now(); return; }
+  if (saiuEm && Date.now() - saiuEm > 30 * 60_000) setTimeout(convidarAoAbrir, 1500);
+});
 
 // ---------- bloqueios: menu do botão direito, F12 e atalhos de inspeção ----------
 document.addEventListener('contextmenu', (e) => {

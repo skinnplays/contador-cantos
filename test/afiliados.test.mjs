@@ -887,3 +887,43 @@ test('painel: busca de vídeo avulso, código cortesia e buscas inválidas', asy
   assert.equal((await chamar('GET', '/admin/codigo?busca=999999', { token: ADMIN })).status, 404);
   assert.equal((await chamar('POST', '/admin/codigo/cancelar', { token: ADMIN, corpo: { codigo: 'STRIKE-ZZZZZZ' } })).status, 404);
 });
+
+// ---------- celulares únicos ----------
+test('uso: conta cada celular uma vez por dia, com novos, sistemas e períodos', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-01T15:00:00Z') });
+  const usar = (aparelho, sistema = 'android', instalado = false) => chamar('POST', '/uso', { corpo: { aparelho, sistema, instalado } });
+  const uso = async () => (await chamar('GET', '/admin/uso', { token: ADMIN })).dados;
+  assert.equal((await uso()).total.celulares, 0);
+  for (let i = 0; i < 3; i++) assert.equal((await usar('celular-aaaa-1')).dados.ok, true);
+  await usar('celular-bbbb-2', 'iphone'); await usar('celular-bbbb-2', 'iphone');
+  let u = await uso();
+  assert.deepEqual([u.hoje.celulares, u.hoje.novos, u.hoje.android, u.hoje.iphone, u.hoje.instalado], [2, 2, 1, 1, 0]);
+  // instalou no mesmo dia: não conta de novo, só marca
+  await usar('celular-aaaa-1', 'android', true);
+  // 22h em Brasília do mesmo dia já é dia 2 em UTC: ainda é o mesmo dia
+  t.mock.timers.setTime(Date.parse('2026-12-02T01:00:00Z'));
+  await usar('celular-aaaa-1');
+  u = await uso();
+  assert.deepEqual([u.dia, u.hoje.celulares, u.hoje.instalado, u.total.voltaram], ['2026-12-01', 2, 1, 0]);
+  // 10 dias depois
+  t.mock.timers.setTime(Date.parse('2026-12-11T15:00:00Z'));
+  await usar('celular-aaaa-1'); await usar('celular-cccc-3', 'windows');
+  u = await uso();
+  assert.deepEqual([u.hoje.celulares, u.hoje.novos, u.hoje.outro], [2, 1, 1]);
+  assert.deepEqual([u.d7.celulares, u.d30.celulares, u.total.celulares, u.total.voltaram, u.desde], [2, 3, 3, 1, '2026-12-01']);
+  assert.deepEqual(u.porDia.map((x) => ({ ...x })), [{ dia: '2026-12-01', unicos: 2, novos: 2 }, { dia: '2026-12-11', unicos: 2, novos: 1 }]);
+  // o código do celular não fica guardado como veio
+  assert.ok(!env.DB.raw.prepare('SELECT aparelho FROM aparelhos').all().some((r) => r.aparelho.includes('celular')));
+});
+
+test('uso: recusa dado inválido, outro site e quem não é o dono; cota separada das compras', async () => {
+  assert.equal((await chamar('POST', '/uso', { corpo: { aparelho: 'x' } })).status, 400);
+  assert.equal((await chamar('POST', '/uso')).status, 400);
+  assert.equal((await chamar('POST', '/uso', { origem: 'https://malicioso.example', corpo: { aparelho: 'celular-aaaa-1' } })).status, 403);
+  assert.equal((await chamar('GET', '/admin/uso', { token: 'errado' })).status, 401);
+  const chaves = [];
+  const lim = (nome) => ({ limit: async ({ key }) => { chaves.push(`${nome}:${key}`); return { success: true }; } });
+  env.LIMITE = lim('justo'); env.LIMITE_LEVE = lim('leve');
+  await chamar('POST', '/uso', { ip: '1.2.3.4', corpo: { aparelho: 'celular-aaaa-1' } });
+  assert.deepEqual(chaves, ['leve:uso:1.2.3.4']);
+});

@@ -41,6 +41,23 @@ CREATE TABLE IF NOT EXISTS cliques (
   PRIMARY KEY (cupom, aparelho, dia)
 );
 
+-- celulares únicos que usam o app: 1 linha por celular (código aleatório, embaralhado com hash)
+CREATE TABLE IF NOT EXISTS aparelhos (
+  aparelho TEXT PRIMARY KEY,
+  sistema TEXT NOT NULL,                 -- android | iphone | outro
+  instalado INTEGER NOT NULL DEFAULT 0,  -- 1 = já abriu pelo app instalado
+  primeiro TEXT NOT NULL,                -- AAAA-MM-DD (horário de Brasília)
+  ultimo TEXT NOT NULL,
+  dias INTEGER NOT NULL DEFAULT 1        -- em quantos dias diferentes usou
+);
+
+-- quantos celulares únicos usaram o app em cada dia (só totais, sem dizer quais)
+CREATE TABLE IF NOT EXISTS uso_dia (
+  dia TEXT PRIMARY KEY,
+  unicos INTEGER NOT NULL,
+  novos INTEGER NOT NULL
+);
+
 -- cada Pix pago (com divulgador ou não; a comissão é guardada no momento da venda)
 CREATE TABLE IF NOT EXISTS vendas (
   pagamento TEXT PRIMARY KEY,            -- id do pagamento no Mercado Pago

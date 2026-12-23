@@ -217,3 +217,12 @@ function sortear(lista, peso, rand) {
   for (const p of lista) { r -= peso(p); if (r < 0) return p; }
   return lista[lista.length - 1];
 }
+
+// ---------- convite para notificações ----------
+const DIA_MS = 86_400_000;
+/** Pode convidar agora? No máximo 1 vez por dia; depois de "Agora não", só 3 dias depois. (horários em ms; 0 = nunca) */
+export function podeConvidar(mostrou, recusou, agora = Date.now()) {
+  const dia = (ms) => new Date(ms).toDateString();
+  if (recusou > 0 && agora - recusou < 3 * DIA_MS) return false;
+  return !(mostrou > 0 && dia(mostrou) === dia(agora));
+}

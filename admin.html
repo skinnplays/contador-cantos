@@ -44,6 +44,15 @@
     input:disabled { opacity: .35; }
     .marca { display: flex; align-items: center; gap: 6px; font-weight: 400; font-size: 13px; margin: 6px 0 0; color: var(--muted); }
     .marca input { width: 18px; height: 18px; accent-color: var(--brand); }
+    .numeros { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+    .numero { background: #0a221d; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+    .numero b { display: block; font-size: 30px; line-height: 1.15; }
+    .barras { display: flex; align-items: flex-end; gap: 2px; height: 130px; margin-top: 6px; border-bottom: 1px solid var(--line); }
+    .barras > div { flex: 1 1 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; min-width: 0; }
+    .barras > div:hover, .barras > div:focus { background: rgba(255,255,255,.06); outline: none; }
+    .barras i { display: block; width: 100%; max-width: 24px; background: var(--brand); border-radius: 4px 4px 0 0; }
+    .eixo { display: flex; justify-content: space-between; }
+    #tabUso { max-height: 260px; overflow: auto; }
     .tag { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 99px; background: var(--line); color: var(--muted); margin-left: 4px; }
   </style>
 </head>
@@ -65,6 +74,26 @@
   </section>
 
   <section id="painel" hidden>
+    <h2>Celulares que usam o app</h2>
+    <div class="card">
+      <p id="usoVazio" class="muted" style="margin:0">Carregando…</p>
+      <div id="usoTudo" hidden>
+        <div class="numeros" id="usoNumeros"></div>
+        <div class="rolar" style="margin-top:14px"><table>
+          <thead><tr><th>Período</th><th class="n">Celulares</th><th class="n">Novos</th><th class="n">Já usavam</th><th class="n">Android</th><th class="n">iPhone</th><th class="n">Outros</th><th class="n">App instalado</th></tr></thead>
+          <tbody id="usoTabela"></tbody>
+        </table></div>
+        <p style="margin:18px 0 0"><b>Celulares por dia</b> <span class="muted small">(últimos 30 dias)</span></p>
+        <p class="small muted" id="usoDia" aria-live="polite" style="margin:4px 0 0"></p>
+        <div class="barras" id="usoBarras"></div>
+        <div class="eixo muted small"><span id="usoIni"></span><span id="usoFim"></span></div>
+        <details style="margin-top:10px"><summary class="small">Ver em tabela</summary><div id="tabUso"><table>
+          <thead><tr><th>Dia</th><th class="n">Celulares</th><th class="n">Novos</th></tr></thead><tbody id="usoDias"></tbody></table></div></details>
+      </div>
+      <p class="muted small" style="margin:12px 0 0">Cada celular conta uma vez no período, instalado ou só pelo navegador. São celulares, não pessoas:
+        quem limpa os dados do navegador conta como novo, e no iPhone o Safari e o app instalado podem contar como dois. <span id="usoDesde"></span></p>
+    </div>
+
     <h2>Vendas</h2>
     <div class="card rolar">
       <table>
@@ -238,6 +267,42 @@
     try { await carregar(); try { sessionStorage.setItem(KEY, token); } catch {} $('tokenAdmin').value = ''; }
     catch (err) { $('erroLogin').textContent = err.message === 'Failed to fetch' ? 'Servidor fora do ar ou sem internet.' : err.message; }
   };
+
+  // ---------- celulares únicos ----------
+  const num = (n) => (Number(n) || 0).toLocaleString('pt-BR');
+  const diaMes = (d) => `${d.slice(8, 10)}/${d.slice(5, 7)}`;
+  async function carregarUso() {
+    let u;
+    try { u = await api('/admin/uso'); } catch (err) { $('usoTudo').hidden = true; $('usoVazio').hidden = false; $('usoVazio').textContent = `Não deu para carregar: ${err.message}`; return; }
+    const temDados = u.total.celulares > 0;
+    $('usoTudo').hidden = !temDados; $('usoVazio').hidden = temDados;
+    if (!temDados) { $('usoVazio').textContent = 'Ainda sem dados. Os números aparecem quando os celulares abrirem a versão nova.'; return; }
+    const periodos = [['Hoje', u.hoje], ['Últimos 7 dias', u.d7], ['Últimos 30 dias', u.d30], ['Total', u.total]];
+    $('usoNumeros').innerHTML = periodos.map(([n, x]) => `<div class="numero"><span class="muted small">${n}</span><b>${num(x.celulares)}</b>
+      <span class="muted small">${n === 'Total' ? `${num(x.voltaram)} usaram em mais de 1 dia` : `${num(x.novos)} ${x.novos === 1 ? 'novo' : 'novos'}`}</span></div>`).join('');
+    $('usoTabela').innerHTML = periodos.map(([n, x]) => `<tr><td>${n}</td><td class="n"><b>${num(x.celulares)}</b></td><td class="n">${n === 'Total' ? '—' : num(x.novos)}</td>
+      <td class="n">${n === 'Total' ? '—' : num(x.celulares - x.novos)}</td><td class="n">${num(x.android)}</td><td class="n">${num(x.iphone)}</td><td class="n">${num(x.outro)}</td><td class="n">${num(x.instalado)}</td></tr>`).join('');
+    // 30 dias corridos (dia sem uso = 0), começando no dia em que a contagem começou
+    const mapa = new Map(u.porDia.map((x) => [x.dia, x]));
+    const fim = Date.parse(`${u.dia}T12:00:00Z`);
+    const dias = Array.from({ length: 30 }, (_, i) => new Date(fim - (29 - i) * 86_400_000).toISOString().slice(0, 10))
+      .map((d) => ({ dia: d, contava: d >= u.desde, unicos: 0, novos: 0, ...mapa.get(d) }));
+    const max = Math.max(1, ...dias.map((d) => d.unicos));
+    const texto = (d) => {
+      const sem = new Date(`${d.dia}T12:00:00Z`).toLocaleDateString('pt-BR', { weekday: 'long', timeZone: 'UTC' });
+      return `${sem}, ${diaMes(d.dia)}: ` + (d.contava ? `${num(d.unicos)} ${d.unicos === 1 ? 'celular' : 'celulares'}, ${num(d.novos)} ${d.novos === 1 ? 'novo' : 'novos'}` : 'ainda não contava');
+    };
+    $('usoBarras').innerHTML = dias.map((d, i) => `<div tabindex="0" role="img" data-i="${i}" aria-label="${esc(texto(d))}"><i style="height:${d.unicos ? Math.max(2, d.unicos / max * 100) : 0}%"></i></div>`).join('');
+    const ver = (i) => { $('usoDia').textContent = texto(dias[i]); };
+    $('usoBarras').onpointerover = $('usoBarras').onclick = (e) => { const b = e.target.closest('[data-i]'); if (b) ver(Number(b.dataset.i)); };
+    for (const b of $('usoBarras').children) b.onfocus = () => ver(Number(b.dataset.i));
+    $('usoBarras').onpointerleave = () => ver(29);
+    ver(29);
+    $('usoIni').textContent = diaMes(dias[0].dia); $('usoFim').textContent = 'hoje';
+    $('usoDias').innerHTML = dias.filter((d) => d.contava).reverse().map((d) => `<tr><td>${diaMes(d.dia)}</td><td class="n">${num(d.unicos)}</td><td class="n">${num(d.novos)}</td></tr>`).join('');
+    const novinho = (fim - Date.parse(`${u.desde}T12:00:00Z`)) / 86_400_000 < 30;
+    $('usoDesde').textContent = `Contando desde ${diaMes(u.desde)}/${u.desde.slice(0, 4)}.` + (novinho ? ' No começo quase todo mundo aparece como novo, mesmo quem já usava antes.' : '');
+  }
 
   async function carregarPlanos() {
     const d = await api('/admin/planos');
@@ -418,6 +483,7 @@
   async function carregar() {
     await carregarPlanos();
     await carregarCortesias();
+    carregarUso(); // em paralelo: se falhar, o resto do painel continua
     const d = await api('/admin/parceiros');
     lista = d.parceiros;
     mostrar(true);
