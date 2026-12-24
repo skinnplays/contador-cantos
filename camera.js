@@ -2295,6 +2295,11 @@ async function garantirPagamento(pend = null, tentativa = 0) {
   const guardado = () => salvoId || autoId;
   const marcar = () => { if (guardado()) VS.atualizar(guardado(), { pago }).catch(() => {}); atualizarTimeline(); };
   let aviso = '';
+  // com internet, confirma com o servidor antes de liberar (código estornado ou cancelado para aqui).
+  // Sem resposta em 3 s ou sem internet, vale o código guardado, para funcionar no torneio sem sinal.
+  if (tentativa === 0 && lerPasse() && navigator.onLine) {
+    await Promise.race([conferirPasse(), new Promise((r) => setTimeout(r, 3000))]);
+  }
   if (passeAtivo()) {
     if (!passeLimitado()) { pago = 'passe'; marcar(); return true; }
     const r = await gastarVideo();
@@ -2353,7 +2358,13 @@ async function gastarVideo() {
 }
 
 // Confere em silêncio, com internet, se o pacote guardado ainda vale (e a data certa).
-async function conferirPasse() {
+// uma conferência por vez: quem chama junto (abrir a tela e liberar o vídeo) espera a mesma resposta
+let conferindo = null;
+function conferirPasse() {
+  conferindo ||= conferirPasseAgora().finally(() => { conferindo = null; });
+  return conferindo;
+}
+async function conferirPasseAgora() {
   const p = lerPasse();
   const base = pixApi();
   if (!p || !base || base === 'fake' || !navigator.onLine) return;
