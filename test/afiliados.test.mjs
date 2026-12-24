@@ -508,9 +508,9 @@ test('planos: admin vê vendas de cada plano, com e sem divulgador', async () =>
 test('pacote antigo (Pix criado antes dos planos) continua valendo 30 dias e 2 celulares', async () => {
   const pix = (await chamar('POST', '/pix', { corpo: { produto: 'pacote' } })).dados;
   const pg = pagamentos.get(pix.id);
-  delete pg.metadata.dias; delete pg.metadata.aparelhos; delete pg.metadata.chave; // Pix de antes da chave
+  delete pg.metadata.dias; delete pg.metadata.aparelhos; // Pix de antes dos planos
   aprovar(pix.id);
-  const st = (await chamar('GET', `/pix/${pix.id}?ap=celular-0001`)).dados;
+  const st = (await chamar('GET', `/pix/${pix.id}?ap=celular-0001&k=${pix.chave}`)).dados;
   assert.ok(Math.abs(Date.parse(st.expira) - Date.now() - 30 * 86_400_000) < 60_000);
   assert.equal((await chamar('POST', '/passe', { corpo: { codigo: st.codigo, aparelho: 'celular-0002' } })).status, 200);
   assert.equal((await chamar('POST', '/passe', { corpo: { codigo: st.codigo, aparelho: 'celular-0003' } })).status, 409);
@@ -951,4 +951,34 @@ test('segurança: quem chuta códigos para depois de 20 erros por hora, sem trav
   const c = (await cortesia({ obs: 'Maria' })).dados;
   // outra conexão continua ativando normalmente
   assert.equal((await chamar('POST', '/passe', { corpo: { codigo: c.codigo, aparelho: 'celular-0002' }, ip: '203.0.113.7' })).status, 200);
+});
+
+test('segurança: Pix antigo, sem chave, mostra que está pago mas não entrega o código', async () => {
+  const pix = (await chamar('POST', '/pix', { corpo: { produto: 'pacote' } })).dados;
+  delete pagamentos.get(pix.id).metadata.chave;
+  aprovar(pix.id);
+  const st = (await chamar('GET', `/pix/${pix.id}?ap=celular-0009`)).dados;
+  assert.equal(st.pago, true);
+  assert.equal(st.codigo, undefined);
+});
+
+test('segurança: troca de senha do divulgador trava depois de 8 senhas atuais erradas', async () => {
+  await criarParceiro();
+  const token = await entrar();
+  for (let i = 0; i < 8; i++) {
+    assert.equal((await chamar('POST', '/parceiro/senha', { token, corpo: { atual: `errada${i}`, nova: 'outra-senha' } })).status, 400);
+  }
+  assert.equal((await chamar('POST', '/parceiro/senha', { token, corpo: { atual: 'segredo1', nova: 'outra-senha' } })).status, 429);
+});
+
+test('segurança: aviso do Mercado Pago exige assinatura válida quando o segredo está configurado', async () => {
+  const { createHmac } = await import('node:crypto');
+  env.MP_WEBHOOK_SECRET = 'segredo-mp';
+  const enviar = (headers) => worker.fetch(new Request('https://pix.test/mp/aviso?data.id=123&type=payment', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ type: 'payment', data: { id: '123' } }),
+  }), env);
+  assert.equal((await enviar({})).status, 401);
+  assert.equal((await enviar({ 'x-signature': 'ts=1,v1=00', 'x-request-id': 'r1' })).status, 401);
+  const v1 = createHmac('sha256', 'segredo-mp').update('id:123;request-id:r1;ts:1;').digest('hex');
+  assert.notEqual((await enviar({ 'x-signature': `ts=1,v1=${v1}`, 'x-request-id': 'r1' })).status, 401);
 });

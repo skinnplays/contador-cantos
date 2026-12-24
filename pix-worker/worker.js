@@ -202,6 +202,26 @@ export async function decifrarSenha(segredo, cifrada) {
   } catch { return null; }
 }
 
+const hexHmac = async (segredo, txt) => {
+  const k = await crypto.subtle.importKey('raw', enc.encode(segredo), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return hex(await crypto.subtle.sign('HMAC', k, enc.encode(txt)));
+};
+/**
+ * Confere o cabeçalho x-signature do aviso do Mercado Pago ("ts=...,v1=...").
+ * A assinatura é o HMAC-SHA256 de "id:<data.id>;request-id:<x-request-id>;ts:<ts>;" com a assinatura secreta
+ * do painel do Mercado Pago (segredo MP_WEBHOOK_SECRET). Sem o segredo configurado, não confere (aceita).
+ */
+export async function avisoAssinadoOk(env, req, url) {
+  if (!env.MP_WEBHOOK_SECRET) return true;
+  const partes = Object.fromEntries(String(req.headers.get('x-signature') || '').split(',').map((x) => x.trim().split('=')));
+  if (!partes.ts || !partes.v1) return false;
+  let id = url.searchParams.get('data.id') || '';
+  if (/^[a-z0-9]+$/i.test(id)) id = id.toLowerCase();
+  const pedido = req.headers.get('x-request-id') || '';
+  const manifesto = `${id ? `id:${id};` : ''}${pedido ? `request-id:${pedido};` : ''}ts:${partes.ts};`;
+  return igual(await hexHmac(env.MP_WEBHOOK_SECRET, manifesto), partes.v1);
+}
+
 async function hmac(segredo, txt) {
   const k = await crypto.subtle.importKey('raw', enc.encode(segredo), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return b64url(await crypto.subtle.sign('HMAC', k, enc.encode(txt)));
@@ -525,6 +545,9 @@ export default {
     // busca o pagamento de novo no Mercado Pago antes de registrar.
     if (req.method === 'POST' && url.pathname === '/mp/aviso') {
       if (!env.MP_ACCESS_TOKEN) return new Response('sem configuração', { status: 503 });
+      // cada aviso faz uma consulta ao Mercado Pago com o token da loja: limita e confere a assinatura antes
+      if (!(await dentroDoLimite(env.LIMITE_LEVE, req, 'aviso'))) return new Response('muitos pedidos', { status: 429 });
+      if (!(await avisoAssinadoOk(env, req, url))) return new Response('assinatura inválida', { status: 401 });
       const b = await corpo();
       const tipo = b.type || b.topic || url.searchParams.get('type') || url.searchParams.get('topic');
       const id = String(b.data?.id || url.searchParams.get('data.id') || url.searchParams.get('id') || '');
@@ -857,7 +880,18 @@ export default {
         if (rota('POST', '/parceiro/senha')) {
           const b = await corpo();
           const p = await parceiroAtivo(env, cupom);
-          if (!igual((await hashSenha(String(b.atual || ''), p.senha_sal)).hash, p.senha_hash)) return json({ erro: 'A senha atual não confere.' }, 400);
+          // mesmo limite do login: quem tem o token mas não a senha não consegue chutar a senha atual
+          const total = `senha:${cupom}:${Math.floor(Date.now() / 3_600_000)}`;
+          const chave = `${total}:${(await sha256(redeDoIp(req.headers.get('CF-Connecting-IP')))).slice(0, 16)}`;
+          const [erros, errosCupom] = (await Promise.all([env.PASSES.get(chave), env.PASSES.get(total)])).map((n) => Number(n) || 0);
+          if (erros >= MAX_TENTATIVAS || errosCupom >= MAX_TENTATIVAS_CUPOM) return json({ erro: 'Muitas tentativas erradas. Espere 1 hora e tente de novo.' }, 429);
+          if (!igual((await hashSenha(String(b.atual || ''), p.senha_sal)).hash, p.senha_hash)) {
+            await Promise.all([
+              env.PASSES.put(chave, String(erros + 1), { expirationTtl: 3700 }),
+              env.PASSES.put(total, String(errosCupom + 1), { expirationTtl: 3700 }),
+            ]);
+            return json({ erro: 'A senha atual não confere.' }, 400);
+          }
           if (String(b.nova || '').length < 6) return json({ erro: 'A senha nova precisa de pelo menos 6 caracteres.' }, 400);
           const h = await hashSenha(b.nova);
           // senha escolhida por ele: o dono não vê (apaga a cópia)
@@ -946,6 +980,9 @@ export default {
         // Pix antigos (antes dos planos) não têm dias no metadata: o pacote era 30 dias, 2 celulares
         const dias = Number(meta.dias) || (produto === 'pacote' ? DIAS_PACOTE : 0);
         if (!pago || !(dias > 0)) return json({ status: pg.status, pago, produto });
+        // Pix antigo, de antes da chave: nada prova que quem pergunta pagou, então não entrega o código.
+        // Quem comprou recupera pelo painel do dono (/admin/codigo, busca pelo número do Pix).
+        if (!meta.chave) return json({ status: pg.status, pago, produto, erro: 'Este Pix é antigo. Peça o seu código ao suporte.' });
 
         // plano com dias pago: um código por pagamento (se já foi gerado, devolve o mesmo)
         const chavePg = `pg:${pg.id}`;
