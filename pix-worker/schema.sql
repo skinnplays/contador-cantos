@@ -119,3 +119,19 @@ CREATE TABLE IF NOT EXISTS passe_uso (
   valor TEXT NOT NULL,                   -- id do celular ou do vídeo
   PRIMARY KEY (codigo, tipo, valor)
 );
+
+-- códigos cancelados (estorno, contestação ou pelo dono). Fica fora do passe no KV, que as rotas do app
+-- regravam inteiro: uma regravação com uma cópia antiga não desfaz mais o cancelamento
+CREATE TABLE IF NOT EXISTS codigo_cancelado (
+  codigo TEXT PRIMARY KEY,
+  em TEXT NOT NULL,                      -- ISO
+  motivo TEXT NOT NULL
+);
+
+-- tentativas erradas (senha do divulgador, códigos inexistentes) por hora: soma atômica, então pedidos
+-- ao mesmo tempo contam todos
+CREATE TABLE IF NOT EXISTS tentativas (
+  chave TEXT PRIMARY KEY,                -- login:CUPOM:hora[:rede] | senha:CUPOM:hora[:rede] | erro-codigo:hora:rede
+  n INTEGER NOT NULL,
+  expira INTEGER NOT NULL                -- ms: depois disso a linha pode ser apagada
+);

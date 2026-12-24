@@ -300,10 +300,12 @@ async function registrarEstorno(env, { pg }) {
   if (!codigo && env.DB) {
     try { codigo = (await env.DB.prepare('SELECT codigo FROM codigo_pix WHERE pagamento = ?').bind(String(pg.id)).first())?.codigo || null; } catch { /* tabela ainda não criada */ }
   }
+  const motivo = pg.status === 'charged_back' ? 'contestação no banco' : 'estorno';
+  if (codigo) await marcarCancelado(env, codigo, agora, motivo);
   const passe = codigo ? await env.PASSES.get(`passe:${codigo}`, 'json') : null;
   if (!passe || passe.cancelado) return null;
   passe.cancelado = agora;
-  passe.motivo = pg.status === 'charged_back' ? 'contestação no banco' : 'estorno';
+  passe.motivo = motivo;
   await env.PASSES.put(`passe:${codigo}`, JSON.stringify(passe));
   return codigo;
 }
@@ -372,10 +374,76 @@ const restam = (passe) => (passe.usos == null ? null : Math.max(0, passe.usos - 
 /** O que o app precisa saber do código (validade e, se tiver limite, quantos vídeos restam). */
 export const infoPasse = (codigo, passe) => ({ ativo: true, codigo, expira: passe.expira, usos: passe.usos ?? null, restam: restam(passe) });
 
+// ---------- contadores de tentativas (tabela tentativas no D1; sem D1, KV como antes) ----------
+const SOMA_TENTATIVA = 'INSERT INTO tentativas (chave, n, expira) VALUES (?, 1, ?) ON CONFLICT (chave) DO UPDATE SET n = n + 1 RETURNING n';
+const expiraTentativa = () => Date.now() + 2 * 3_600_000;
+async function limparTentativas(env) {
+  // de vez em quando apaga as linhas de horas que já passaram
+  if (Math.random() < 0.02) await env.DB.prepare('DELETE FROM tentativas WHERE expira < ?').bind(Date.now()).run();
+}
+/** Quantas tentativas erradas a chave já tem (D1, ou KV sem D1). */
+async function lerContador(env, chave) {
+  if (env.DB) {
+    try { return (await env.DB.prepare('SELECT n FROM tentativas WHERE chave = ?').bind(chave).first())?.n || 0; } catch (e) { console.error('tentativas falhou:', e?.message || e); }
+  }
+  return Number(await env.PASSES.get(chave)) || 0;
+}
+/** Soma 1 erro na chave, numa operação só do D1 (pedidos ao mesmo tempo contam todos). */
+async function somarContador(env, chave, atual) {
+  if (env.DB) {
+    try { await env.DB.prepare(SOMA_TENTATIVA).bind(chave, expiraTentativa()).first(); await limparTentativas(env); return; } catch (e) { console.error('tentativas falhou:', e?.message || e); }
+  }
+  await env.PASSES.put(chave, String(atual + 1), { expirationTtl: 3700 });
+}
+/**
+ * Tentativa de senha (login e troca de senha do divulgador). No D1 a tentativa é contada ANTES de conferir
+ * a senha, e devolvida se a senha estiver certa: uma rajada de pedidos ao mesmo tempo não escapa do limite.
+ * Devolve { bloqueado, errou(), acertou() }.
+ */
+async function contarTentativa(env, chaves, limites) {
+  if (env.DB) {
+    try {
+      const ns = [];
+      for (const c of chaves) ns.push((await env.DB.prepare(SOMA_TENTATIVA).bind(c, expiraTentativa()).first()).n);
+      await limparTentativas(env);
+      return {
+        bloqueado: ns.some((n, i) => n > limites[i]),
+        errou: async () => {},
+        acertou: async () => {
+          for (const c of chaves) await env.DB.prepare('UPDATE tentativas SET n = n - 1 WHERE chave = ? AND n > 0').bind(c).run();
+        },
+      };
+    } catch (e) { console.error('tentativas falhou:', e?.message || e); }
+  }
+  const ns = (await Promise.all(chaves.map((c) => env.PASSES.get(c)))).map((n) => Number(n) || 0);
+  return {
+    bloqueado: ns.some((n, i) => n >= limites[i]),
+    errou: () => Promise.all(chaves.map((c, i) => env.PASSES.put(c, String(ns[i] + 1), { expirationTtl: 3700 }))),
+    acertou: async () => {},
+  };
+}
+
+// ---------- códigos cancelados (tabela codigo_cancelado no D1) ----------
+// O cancelamento também fica no passe do KV (o painel mostra), mas o D1 é quem decide: as rotas do app
+// regravam o passe inteiro, e uma regravação com uma cópia de antes do cancelamento o apagaria do KV.
+async function marcarCancelado(env, codigo, em, motivo) {
+  if (!env.DB) return;
+  try {
+    await env.DB.prepare('INSERT INTO codigo_cancelado (codigo, em, motivo) VALUES (?, ?, ?) ON CONFLICT (codigo) DO NOTHING').bind(codigo, em, motivo).run();
+  } catch (e) { console.error('codigo_cancelado falhou:', e?.message || e); }
+}
+async function desmarcarCancelado(env, codigo) {
+  if (!env.DB) return;
+  try { await env.DB.prepare('DELETE FROM codigo_cancelado WHERE codigo = ?').bind(codigo).run(); } catch (e) { console.error('codigo_cancelado falhou:', e?.message || e); }
+}
+async function canceladoNoD1(env, codigo) {
+  if (!env.DB) return null;
+  try { return await env.DB.prepare('SELECT em, motivo FROM codigo_cancelado WHERE codigo = ?').bind(codigo).first(); } catch { return null; }
+}
+
 /**
  * Erros de código por conexão (/64 no IPv6), por hora: quem chuta códigos para depois de MAX_ERROS_CODIGO.
  * É por conexão, não geral: um robô errando de propósito não trava a ativação dos outros clientes.
- * Só grava enquanto está abaixo do limite, então cada conexão faz no máximo MAX_ERROS_CODIGO gravações por hora.
  */
 const MAX_ERROS_CODIGO = 20;
 async function chaveErrosCodigo(req) {
@@ -383,13 +451,22 @@ async function chaveErrosCodigo(req) {
 }
 async function errosDeCodigo(env, req) {
   const chave = await chaveErrosCodigo(req);
-  return [chave, Number(await env.PASSES.get(chave)) || 0];
+  return [chave, await lerContador(env, chave)];
 }
 const MUITOS_ERROS_CODIGO = { erro: 'Muitos códigos errados. Espere 1 hora e tente de novo.' };
 /** Confere o código e o celular; conta o erro quando o código não existe. Devolve [status, erro] ou null se ok. */
 async function conferirCodigo(env, req, codigo, passe, aparelho, [chave, erros]) {
+  if (passe && !passe.cancelado) {
+    const c = await canceladoNoD1(env, codigo);
+    if (c) {
+      // o KV perdeu o cancelamento (regravado com uma cópia antiga): vale o D1, e o KV volta a mostrar
+      passe.cancelado = c.em;
+      passe.motivo = c.motivo;
+      await env.PASSES.put(`passe:${codigo}`, JSON.stringify(passe));
+    }
+  }
   const erro = entrarNoAparelho(passe, aparelho);
-  if (erro && !passe) await env.PASSES.put(chave, String(erros + 1), { expirationTtl: 3700 });
+  if (erro && !passe) await somarContador(env, chave, erros);
   if (erro || !passe.mudou) return erro;
   // celular novo: confirma a vaga no D1 (o KV pode estar desatualizado ou ter outro pedido ao mesmo tempo)
   const antes = passe.aparelhos.filter((a) => a !== aparelho);
@@ -412,9 +489,10 @@ async function conferirCodigo(env, req, codigo, passe, aparelho, [chave, erros])
 async function reservar(env, codigo, tipo, valor, limite, jaTem = []) {
   if (!env.DB || !Number.isFinite(limite)) return null;
   try {
-    const ins = 'INSERT OR IGNORE INTO passe_uso (codigo, tipo, valor) VALUES (?, ?, ?)';
     await env.DB.batch([
-      ...jaTem.map((v) => env.DB.prepare(ins).bind(codigo, tipo, String(v))),
+      // os que o KV já conhece entram numa instrução só (json_each), por mais que sejam
+      env.DB.prepare(`INSERT OR IGNORE INTO passe_uso (codigo, tipo, valor) SELECT ?, ?, value FROM json_each(?)`)
+        .bind(codigo, tipo, JSON.stringify(jaTem.map(String))),
       env.DB.prepare(`INSERT OR IGNORE INTO passe_uso (codigo, tipo, valor)
         SELECT ?, ?, ? WHERE (SELECT COUNT(*) FROM passe_uso WHERE codigo = ? AND tipo = ?) < ?`).bind(codigo, tipo, valor, codigo, tipo, limite),
     ]);
@@ -853,8 +931,10 @@ export default {
             if (cancelar) {
               passe.cancelado ||= new Date().toISOString();
               passe.motivo = String(b.motivo || '').trim().slice(0, 80) || passe.motivo || 'cancelado pelo dono';
+              await marcarCancelado(env, codigo, passe.cancelado, passe.motivo);
             } else {
               delete passe.cancelado; delete passe.motivo;
+              await desmarcarCancelado(env, codigo);
             }
             await env.PASSES.put(`passe:${codigo}`, JSON.stringify(passe));
             return json({ ok: true, ...resumoCodigo(codigo, passe) });
@@ -892,16 +972,14 @@ export default {
           // o limite curto é por conexão: quem erra de propósito não trava o login do dono do cupom
           const total = `login:${cupom}:${Math.floor(Date.now() / 3_600_000)}`;
           const chave = `${total}:${(await sha256(redeDoIp(req.headers.get('CF-Connecting-IP')))).slice(0, 16)}`;
-          const [erros, errosCupom] = (await Promise.all([env.PASSES.get(chave), env.PASSES.get(total)])).map((n) => Number(n) || 0);
-          if (erros >= MAX_TENTATIVAS || errosCupom >= MAX_TENTATIVAS_CUPOM) return json({ erro: 'Muitas tentativas erradas. Espere 1 hora e tente de novo.' }, 429);
+          const tentativa = await contarTentativa(env, [chave, total], [MAX_TENTATIVAS, MAX_TENTATIVAS_CUPOM]);
+          if (tentativa.bloqueado) return json({ erro: 'Muitas tentativas erradas. Espere 1 hora e tente de novo.' }, 429);
           const ok = p?.senha_hash && igual((await hashSenha(b.senha, p.senha_sal)).hash, p.senha_hash);
           if (!ok) {
-            await Promise.all([
-              env.PASSES.put(chave, String(erros + 1), { expirationTtl: 3700 }),
-              env.PASSES.put(total, String(errosCupom + 1), { expirationTtl: 3700 }),
-            ]);
+            await tentativa.errou();
             return json({ erro: errado }, 401);
           }
+          await tentativa.acertou();
           return json({ token: await criarToken(env.SESSAO_SEGREDO, cupom, Date.now(), p.senha_sal), cupom, nome: p.nome });
         }
 
@@ -921,15 +999,13 @@ export default {
           // mesmo limite do login: quem tem o token mas não a senha não consegue chutar a senha atual
           const total = `senha:${cupom}:${Math.floor(Date.now() / 3_600_000)}`;
           const chave = `${total}:${(await sha256(redeDoIp(req.headers.get('CF-Connecting-IP')))).slice(0, 16)}`;
-          const [erros, errosCupom] = (await Promise.all([env.PASSES.get(chave), env.PASSES.get(total)])).map((n) => Number(n) || 0);
-          if (erros >= MAX_TENTATIVAS || errosCupom >= MAX_TENTATIVAS_CUPOM) return json({ erro: 'Muitas tentativas erradas. Espere 1 hora e tente de novo.' }, 429);
+          const tentativa = await contarTentativa(env, [chave, total], [MAX_TENTATIVAS, MAX_TENTATIVAS_CUPOM]);
+          if (tentativa.bloqueado) return json({ erro: 'Muitas tentativas erradas. Espere 1 hora e tente de novo.' }, 429);
           if (!igual((await hashSenha(String(b.atual || ''), p.senha_sal)).hash, p.senha_hash)) {
-            await Promise.all([
-              env.PASSES.put(chave, String(erros + 1), { expirationTtl: 3700 }),
-              env.PASSES.put(total, String(errosCupom + 1), { expirationTtl: 3700 }),
-            ]);
+            await tentativa.errou();
             return json({ erro: 'A senha atual não confere.' }, 400);
           }
+          await tentativa.acertou();
           if (String(b.nova || '').length < 6) return json({ erro: 'A senha nova precisa de pelo menos 6 caracteres.' }, 400);
           const h = await hashSenha(b.nova);
           // senha escolhida por ele: o dono não vê (apaga a cópia)

@@ -1026,3 +1026,53 @@ test('segurança: vídeos liberados ao mesmo tempo não passam do limite da cort
   const ok = r.findIndex((x) => x.status === 200);
   assert.equal((await usar(c.codigo, `video-00000${ok + 1}`)).status, 200);
 });
+
+test('segurança: estorno não é desfeito quando o app regrava uma cópia antiga do passe', async () => {
+  const { pix, codigo } = await comprarPacote({ produto: 'pacote' });
+  const copiaAntiga = await env.PASSES.get(`passe:${codigo}`); // o que /passe/usar tinha lido antes do estorno
+  estornar(pix.id);
+  await aviso(pix.id);
+  await env.PASSES.put(`passe:${codigo}`, copiaAntiga); // a regravação que chegou depois e apagou o "cancelado"
+  const r = await chamar('POST', '/passe', { corpo: { codigo, aparelho: 'celular-0001' } });
+  assert.equal(r.status, 404);
+  assert.equal(r.dados.cancelado, true);
+  // e o KV volta a mostrar o cancelamento (o painel do dono lê de lá)
+  assert.ok((await env.PASSES.get(`passe:${codigo}`, 'json')).cancelado);
+});
+
+test('segurança: cancelamento do dono vale mesmo com o KV regravado; reativar libera de novo', async () => {
+  const c = (await cortesia({ obs: 'João' })).dados;
+  const copiaAntiga = await env.PASSES.get(`passe:${c.codigo}`);
+  assert.equal((await chamar('POST', '/admin/codigo/cancelar', { token: ADMIN, corpo: { codigo: c.codigo } })).status, 200);
+  await env.PASSES.put(`passe:${c.codigo}`, copiaAntiga);
+  assert.equal((await chamar('POST', '/passe', { corpo: { codigo: c.codigo, aparelho: 'celular-0001' } })).status, 404);
+  assert.equal((await chamar('POST', '/admin/codigo/reativar', { token: ADMIN, corpo: { codigo: c.codigo } })).status, 200);
+  assert.equal((await chamar('POST', '/passe', { corpo: { codigo: c.codigo, aparelho: 'celular-0001' } })).status, 200);
+});
+
+test('segurança: senhas erradas ao mesmo tempo contam todas (o limite de 8 por rede não é furado por rajada)', async () => {
+  await criarParceiro();
+  env.PASSES = kvLento(env.PASSES);
+  const r = await Promise.all(Array.from({ length: 20 }, (_, i) => chamar('POST', '/parceiro/entrar', { corpo: { cupom: 'ARQUEIRO', senha: `errada${i}` } })));
+  assert.equal(r.filter((x) => x.status === 401).length, 8);
+  assert.equal(r.filter((x) => x.status === 429).length, 12);
+  // a senha certa, logo depois, também espera (a rede já gastou as 8 tentativas da hora)
+  assert.equal((await chamar('POST', '/parceiro/entrar', { corpo: { cupom: 'ARQUEIRO', senha: 'segredo1' } })).status, 429);
+});
+
+test('segurança: login certo não gasta tentativa', async () => {
+  await criarParceiro();
+  for (let i = 0; i < 12; i++) assert.equal((await chamar('POST', '/parceiro/entrar', { corpo: { cupom: 'ARQUEIRO', senha: 'segredo1' } })).status, 200);
+});
+
+test('segurança: código com muitos vídeos já liberados continua com o limite atômico', async () => {
+  const c = (await cortesia({ obs: 'João', videos: 1000 })).dados;
+  const passe = await env.PASSES.get(`passe:${c.codigo}`, 'json');
+  passe.videos = Array.from({ length: 498 }, (_, i) => `antigo-${String(i).padStart(4, '0')}`);
+  passe.usados = 998; // 2 vídeos sobrando
+  await env.PASSES.put(`passe:${c.codigo}`, JSON.stringify(passe));
+  env.PASSES = kvLento(env.PASSES);
+  const r = await Promise.all([1, 2, 3, 4, 5].map((i) => usar(c.codigo, `novo-video-${i}`)));
+  assert.equal(r.filter((x) => x.status === 200).length, 2);
+  assert.equal(r.filter((x) => x.status === 403).length, 3);
+});
