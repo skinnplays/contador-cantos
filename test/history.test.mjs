@@ -112,3 +112,11 @@ test('carência: só as aves que já tinham mais de 5 rodas, por 30 dias', () =>
   assert.equal(H.lerCarencia('lixo'), null);
   assert.equal(H.lerCarencia(null), null);
 });
+
+test('segurança: roda com texto no lugar dos números (vinda da nuvem) é recusada', () => {
+  const ok = rodada('Fubá', 30, Date.now());
+  assert.equal(H.isRound({ ...ok, perMinute: [1, 2, 3] }), true);
+  assert.equal(H.isRound({ ...ok, perMinute: ['<img src=x onerror=alert(1)>'] }), false);
+  assert.equal(H.isRound({ ...ok, perMinute: [-1] }), false);
+  assert.equal(H.isRound({ ...ok, vistos: ['<b>'] }), false);
+});

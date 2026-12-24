@@ -1201,7 +1201,8 @@ $('histAves').addEventListener('click', (e) => { const b = e.target.closest('.hi
 $('histVoltar').addEventListener('click', openBirdList);
 // grade "minuto a minuto" de uma roda salva (igual à da tela do contador)
 function minutosDaRoda(r) {
-  const pm = r.perMinute || [];
+  // só números: a roda pode ter vindo da nuvem, e o valor vai direto no HTML
+  const pm = (r.perMinute || []).map((n) => Math.max(0, Math.floor(Number(n))) || 0);
   const max = Math.max(1, ...pm);
   const vPorMin = {};
   r.vistos.forEach((ms, k) => (vPorMin[Math.min(Math.floor(ms / 60000), r.durationMin - 1)] ??= []).push(`V${k + 1}`));

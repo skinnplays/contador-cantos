@@ -530,7 +530,7 @@ test('cortesia: só o dono gera, e precisa dizer para quem é', async () => {
 
 test('cortesia sem limite (meu celular): nunca vence, quantos celulares e vídeos quiser', async () => {
   const c = (await cortesia({ obs: 'meu celular', dias: null, aparelhos: null, videos: null })).dados;
-  assert.match(c.codigo, /^STRIKE-[A-Z0-9]{6}$/);
+  assert.match(c.codigo, /^STRIKE-[A-Z0-9]{10}$/);
   assert.equal(c.nuncaVence, true);
   for (let i = 1; i <= 6; i++) {
     const r = await chamar('POST', '/passe', { corpo: { codigo: c.codigo, aparelho: `celular-000${i}` } });
@@ -926,4 +926,29 @@ test('uso: recusa dado inválido, outro site e quem não é o dono; cota separad
   env.LIMITE = lim('justo'); env.LIMITE_LEVE = lim('leve');
   await chamar('POST', '/uso', { ip: '1.2.3.4', corpo: { aparelho: 'celular-aaaa-1' } });
   assert.deepEqual(chaves, ['leve:uso:1.2.3.4']);
+});
+
+test('segurança: códigos novos têm 10 letras e os antigos de 6 seguem aceitos', async () => {
+  const c = (await cortesia({ obs: 'João' })).dados;
+  assert.match(c.codigo, /^STRIKE-[A-Z0-9]{10}$/);
+  assert.equal((await chamar('POST', '/passe', { corpo: { codigo: c.codigo, aparelho: 'celular-0001' } })).status, 200);
+  // um código antigo de 6 letras ainda é procurado (404 = formato aceito, só não existe)
+  assert.equal((await chamar('POST', '/passe', { corpo: { codigo: 'STRIKE-AAAAAA', aparelho: 'celular-0001' } })).status, 404);
+});
+
+test('segurança: o limite por IP conta o /64 inteiro no IPv6', async () => {
+  const chaves = [];
+  env.LIMITE = { limit: async ({ key }) => { chaves.push(key); return { success: true }; } };
+  await chamar('POST', '/pix', { corpo: { produto: 'video' }, ip: '2001:db8:1:2:aaaa::1' });
+  await chamar('POST', '/pix', { corpo: { produto: 'video' }, ip: '2001:db8:1:2:bbbb::9' });
+  assert.equal(chaves[0], chaves[1]);
+});
+
+test('segurança: quem chuta códigos para depois de 20 erros por hora, sem travar outra conexão', async () => {
+  const chutar = (ip, i) => chamar('POST', '/passe', { corpo: { codigo: `STRIKE-AAAA${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(65 + Math.floor(i / 26))}`, aparelho: 'celular-0001' }, ip });
+  for (let i = 0; i < 20; i++) assert.equal((await chutar('2001:db8:9:9::1', i)).status, 404);
+  assert.equal((await chutar('2001:db8:9:9::2', 21)).status, 429); // mesmo /64, outro endereço
+  const c = (await cortesia({ obs: 'Maria' })).dados;
+  // outra conexão continua ativando normalmente
+  assert.equal((await chamar('POST', '/passe', { corpo: { codigo: c.codigo, aparelho: 'celular-0002' }, ip: '203.0.113.7' })).status, 200);
 });

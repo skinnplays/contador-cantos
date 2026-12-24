@@ -151,11 +151,13 @@ export function atribuir(cupomAplicado, ref, agora = Date.now()) {
 
 export function normalizarCodigo(txt) {
   const s = String(txt || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^STRIKE/, '');
-  return s.length === 6 ? `STRIKE-${s}` : null;
+  // 6 letras: códigos antigos (continuam valendo). 10 letras: os novos, longos demais para chutar.
+  return s.length === 6 || s.length === TAMANHO_CODIGO ? `STRIKE-${s}` : null;
 }
 
+const TAMANHO_CODIGO = 10;
 function novoCodigo() {
-  const b = crypto.getRandomValues(new Uint8Array(6));
+  const b = crypto.getRandomValues(new Uint8Array(TAMANHO_CODIGO));
   return `STRIKE-${[...b].map((x) => LETRAS[x % LETRAS.length]).join('')}`;
 }
 
@@ -347,6 +349,27 @@ const restam = (passe) => (passe.usos == null ? null : Math.max(0, passe.usos - 
 /** O que o app precisa saber do código (validade e, se tiver limite, quantos vídeos restam). */
 export const infoPasse = (codigo, passe) => ({ ativo: true, codigo, expira: passe.expira, usos: passe.usos ?? null, restam: restam(passe) });
 
+/**
+ * Erros de código por conexão (/64 no IPv6), por hora: quem chuta códigos para depois de MAX_ERROS_CODIGO.
+ * É por conexão, não geral: um robô errando de propósito não trava a ativação dos outros clientes.
+ * Só grava enquanto está abaixo do limite, então cada conexão faz no máximo MAX_ERROS_CODIGO gravações por hora.
+ */
+const MAX_ERROS_CODIGO = 20;
+async function chaveErrosCodigo(req) {
+  return `erro-codigo:${Math.floor(Date.now() / 3_600_000)}:${(await sha256(redeDoIp(req.headers.get('CF-Connecting-IP')))).slice(0, 16)}`;
+}
+async function errosDeCodigo(env, req) {
+  const chave = await chaveErrosCodigo(req);
+  return [chave, Number(await env.PASSES.get(chave)) || 0];
+}
+const MUITOS_ERROS_CODIGO = { erro: 'Muitos códigos errados. Espere 1 hora e tente de novo.' };
+/** Confere o código e o celular; conta o erro quando o código não existe. Devolve [status, erro] ou null se ok. */
+async function conferirCodigo(env, req, passe, aparelho, [chave, erros]) {
+  const erro = entrarNoAparelho(passe, aparelho);
+  if (erro && !passe) await env.PASSES.put(chave, String(erros + 1), { expirationTtl: 3700 });
+  return erro;
+}
+
 /** Confere se o código vale e entra neste celular se ainda couber. Devolve [status, erro] ou null se ok. */
 function entrarNoAparelho(passe, aparelho) {
   if (!passe) return [404, { erro: 'Código não encontrado.' }];
@@ -391,8 +414,8 @@ export const redeDoIp = (ip) => {
 };
 async function dentroDoLimite(limitador, req, grupo) {
   if (!limitador) return true;
-  const ip = req.headers.get('CF-Connecting-IP') || 'sem-ip';
-  try { return (await limitador.limit({ key: `${grupo}:${ip}` })).success; } catch (e) { console.error("limite falhou:", e?.message || e); return true; }
+  const rede = redeDoIp(req.headers.get('CF-Connecting-IP'));
+  try { return (await limitador.limit({ key: `${grupo}:${rede}` })).success; } catch (e) { console.error("limite falhou:", e?.message || e); return true; }
 }
 
 // ---------- celulares únicos ----------
@@ -949,8 +972,10 @@ export default {
         const codigo = normalizarCodigo(b.codigo);
         if (!codigo) return json({ erro: 'Código inválido. Ele tem o formato STRIKE-XXXXXX.' }, 400);
         if (!aparelhoOk(b.aparelho)) return json({ erro: 'aparelho inválido' }, 400);
+        const errosCodigo = await errosDeCodigo(env, req);
+        if (errosCodigo[1] >= MAX_ERROS_CODIGO) return json(MUITOS_ERROS_CODIGO, 429);
         const passe = await env.PASSES.get(`passe:${codigo}`, 'json');
-        const erro = entrarNoAparelho(passe, b.aparelho);
+        const erro = await conferirCodigo(env, req, passe, b.aparelho, errosCodigo);
         if (erro) return json(erro[1], erro[0]);
         if (passe.mudou) { delete passe.mudou; await env.PASSES.put(`passe:${codigo}`, JSON.stringify(passe)); }
         return json(infoPasse(codigo, passe));
@@ -963,8 +988,10 @@ export default {
         const video = String(b.video || '');
         if (!codigo) return json({ erro: 'Código inválido. Ele tem o formato STRIKE-XXXXXX.' }, 400);
         if (!aparelhoOk(b.aparelho) || !/^[\w-]{6,64}$/.test(video)) return json({ erro: 'dados inválidos' }, 400);
+        const errosCodigo = await errosDeCodigo(env, req);
+        if (errosCodigo[1] >= MAX_ERROS_CODIGO) return json(MUITOS_ERROS_CODIGO, 429);
         const passe = await env.PASSES.get(`passe:${codigo}`, 'json');
-        const erro = entrarNoAparelho(passe, b.aparelho);
+        const erro = await conferirCodigo(env, req, passe, b.aparelho, errosCodigo);
         if (erro) return json(erro[1], erro[0]);
         delete passe.mudou;
         if (passe.usos != null) {
@@ -990,8 +1017,10 @@ export default {
         if (!aparelhoOk(b.aparelho)) return json({ erro: 'aparelho inválido' }, 400);
         const envio = lerEnvioHistorico(b);
         if (!envio) return json({ erro: 'dados inválidos' }, 400);
+        const errosCodigo = await errosDeCodigo(env, req);
+        if (errosCodigo[1] >= MAX_ERROS_CODIGO) return json(MUITOS_ERROS_CODIGO, 429);
         const passe = await env.PASSES.get(`passe:${codigo}`, 'json');
-        const erro = entrarNoAparelho(passe, b.aparelho);
+        const erro = await conferirCodigo(env, req, passe, b.aparelho, errosCodigo);
         if (erro) return json(erro[1], erro[0]);
         if (passe.mudou) { delete passe.mudou; await env.PASSES.put(`passe:${codigo}`, JSON.stringify(passe)); }
         const [status, dados] = await sincronizarHistorico(env, codigo, b, envio);

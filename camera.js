@@ -2169,7 +2169,7 @@ function cobrarPix(pend = null, aviso = '', loja = false) {
         if (limpo.startsWith('STRIKE')) { await ativarCodigo(txt); return; }
         await carregarPlanos(txt);
         // não era cupom: pode ser o código do pacote digitado sem o STRIKE
-        if (!acabou && planos && !planos.cupom && limpo.length === 6) await ativarCodigo(txt);
+        if (!acabou && planos && !planos.cupom && (limpo.length === 6 || limpo.length === 10)) await ativarCodigo(txt);
       } finally { q.cupomOk.disabled = false; }
     };
     q.cupom.onkeydown = (e) => { if (e.key === 'Enter') q.cupomOk.click(); };

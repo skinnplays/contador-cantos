@@ -24,7 +24,8 @@ export function isRound(r) {
   return !!r && typeof r.id === 'string' && typeof r.bird === 'string' && typeof r.key === 'string'
     && Number.isFinite(r.at) && (r.durationMin === 10 || r.durationMin === 15)
     && Number.isInteger(r.total) && r.total >= 0
-    && Array.isArray(r.perMinute) && Array.isArray(r.vistos);
+    && Array.isArray(r.perMinute) && r.perMinute.length <= 60 && r.perMinute.every((n) => Number.isInteger(n) && n >= 0)
+    && Array.isArray(r.vistos) && r.vistos.length <= 1000 && r.vistos.every((v) => Number.isFinite(v) && v >= 0);
 }
 
 /** Registro de uma roda encerrada (só o resumo: total, por minuto e os vistos). */
