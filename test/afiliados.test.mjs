@@ -982,3 +982,47 @@ test('segurança: aviso do Mercado Pago exige assinatura válida quando o segred
   const v1 = createHmac('sha256', 'segredo-mp').update('id:123;request-id:r1;ts:1;').digest('hex');
   assert.notEqual((await enviar({ 'x-signature': `ts=1,v1=${v1}`, 'x-request-id': 'r1' })).status, 401);
 });
+
+// KV como o de verdade: a gravação demora a aparecer para quem lê (aqui, 20 ms)
+const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
+const kvLento = (kv) => ({ get: kv.get, put: (k, v, o) => { setTimeout(() => kv.put(k, v, o), 20); return Promise.resolve(); } });
+
+test('segurança: várias consultas ao mesmo tempo do mesmo Pix pago dão um código só, e o estorno cancela esse código', async () => {
+  const pix = (await chamar('POST', '/pix', { corpo: { produto: 'pacote' } })).dados;
+  aprovar(pix.id);
+  env.PASSES = kvLento(env.PASSES);
+  const consultas = await Promise.all([1, 2, 3, 4].map((i) => chamar('GET', `/pix/${pix.id}?ap=celular-000${i}&k=${pix.chave}`)));
+  const codigos = new Set(consultas.map((r) => r.dados.codigo));
+  assert.equal(codigos.size, 1);
+  await dormir(50);
+  estornar(pix.id);
+  await aviso(pix.id);
+  await dormir(50);
+  const [codigo] = codigos;
+  assert.equal((await chamar('POST', '/passe', { corpo: { codigo, aparelho: 'celular-0001' } })).status, 404);
+});
+
+test('segurança: celulares entrando ao mesmo tempo não passam do limite do código', async () => {
+  const c = (await cortesia({ obs: 'João', aparelhos: 2 })).dados;
+  env.PASSES = kvLento(env.PASSES);
+  const r = await Promise.all([1, 2, 3, 4, 5].map((i) => chamar('POST', '/passe', { corpo: { codigo: c.codigo, aparelho: `celular-100${i}` } })));
+  assert.equal(r.filter((x) => x.status === 200).length, 2);
+  assert.equal(r.filter((x) => x.status === 409).length, 3);
+  await dormir(50);
+  // o dono libera o código: os celulares saem também do D1 e outro celular consegue entrar
+  assert.equal((await chamar('POST', '/admin/codigo/liberar', { token: ADMIN, corpo: { codigo: c.codigo } })).status, 200);
+  await dormir(50);
+  assert.equal((await chamar('POST', '/passe', { corpo: { codigo: c.codigo, aparelho: 'celular-2001' } })).status, 200);
+});
+
+test('segurança: vídeos liberados ao mesmo tempo não passam do limite da cortesia', async () => {
+  const c = (await cortesia({ obs: 'João', videos: 2 })).dados;
+  env.PASSES = kvLento(env.PASSES);
+  const r = await Promise.all([1, 2, 3, 4, 5].map((i) => usar(c.codigo, `video-00000${i}`)));
+  assert.equal(r.filter((x) => x.status === 200).length, 2);
+  assert.equal(r.filter((x) => x.status === 403).length, 3);
+  await dormir(50);
+  // liberar de novo um vídeo que já entrou não gasta e continua funcionando
+  const ok = r.findIndex((x) => x.status === 200);
+  assert.equal((await usar(c.codigo, `video-00000${ok + 1}`)).status, 200);
+});

@@ -296,7 +296,10 @@ async function registrarEstorno(env, { pg }) {
   if (!ESTORNADO.includes(pg.status)) return null;
   const agora = new Date().toISOString();
   if (env.DB) await env.DB.prepare('UPDATE vendas SET estornado = ? WHERE pagamento = ? AND estornado IS NULL').bind(agora, String(pg.id)).run();
-  const codigo = env.PASSES ? await env.PASSES.get(`pg:${pg.id}`) : null;
+  let codigo = env.PASSES ? await env.PASSES.get(`pg:${pg.id}`) : null;
+  if (!codigo && env.DB) {
+    try { codigo = (await env.DB.prepare('SELECT codigo FROM codigo_pix WHERE pagamento = ?').bind(String(pg.id)).first())?.codigo || null; } catch { /* tabela ainda não criada */ }
+  }
   const passe = codigo ? await env.PASSES.get(`passe:${codigo}`, 'json') : null;
   if (!passe || passe.cancelado) return null;
   passe.cancelado = agora;
@@ -384,10 +387,42 @@ async function errosDeCodigo(env, req) {
 }
 const MUITOS_ERROS_CODIGO = { erro: 'Muitos códigos errados. Espere 1 hora e tente de novo.' };
 /** Confere o código e o celular; conta o erro quando o código não existe. Devolve [status, erro] ou null se ok. */
-async function conferirCodigo(env, req, passe, aparelho, [chave, erros]) {
+async function conferirCodigo(env, req, codigo, passe, aparelho, [chave, erros]) {
   const erro = entrarNoAparelho(passe, aparelho);
   if (erro && !passe) await env.PASSES.put(chave, String(erros + 1), { expirationTtl: 3700 });
-  return erro;
+  if (erro || !passe.mudou) return erro;
+  // celular novo: confirma a vaga no D1 (o KV pode estar desatualizado ou ter outro pedido ao mesmo tempo)
+  const antes = passe.aparelhos.filter((a) => a !== aparelho);
+  const coube = await reservar(env, codigo, 'ap', aparelho, maxAparelhos(passe), antes);
+  if (coube === false) {
+    passe.aparelhos = antes;
+    delete passe.mudou;
+    const max = maxAparelhos(passe);
+    return [409, { erro: `Este código já está em uso em ${max} ${max === 1 ? 'celular' : 'celulares'}.` }];
+  }
+  return null;
+}
+
+/**
+ * Reserva um celular ou um vídeo no código, até `limite`, numa operação só do D1 (o KV não tem isso: dois
+ * pedidos ao mesmo tempo passariam juntos do limite). `jaTem` são os que o KV já conhece (entram primeiro,
+ * para os códigos de antes desta tabela). Devolve true (coube ou já estava), false (cheio) ou null (sem D1
+ * ou o D1 falhou: quem chama segue com a conta do KV, como antes).
+ */
+async function reservar(env, codigo, tipo, valor, limite, jaTem = []) {
+  if (!env.DB || !Number.isFinite(limite)) return null;
+  try {
+    const ins = 'INSERT OR IGNORE INTO passe_uso (codigo, tipo, valor) VALUES (?, ?, ?)';
+    await env.DB.batch([
+      ...jaTem.map((v) => env.DB.prepare(ins).bind(codigo, tipo, String(v))),
+      env.DB.prepare(`INSERT OR IGNORE INTO passe_uso (codigo, tipo, valor)
+        SELECT ?, ?, ? WHERE (SELECT COUNT(*) FROM passe_uso WHERE codigo = ? AND tipo = ?) < ?`).bind(codigo, tipo, valor, codigo, tipo, limite),
+    ]);
+    return !!(await env.DB.prepare('SELECT 1 AS ok FROM passe_uso WHERE codigo = ? AND tipo = ? AND valor = ?').bind(codigo, tipo, valor).first());
+  } catch (e) {
+    console.error('reserva falhou:', e?.message || e);
+    return null;
+  }
 }
 
 /** Confere se o código vale e entra neste celular se ainda couber. Devolve [status, erro] ou null se ok. */
@@ -832,6 +867,9 @@ export default {
             if (!passe) return json({ erro: 'Código não encontrado.' }, 404);
             if (passe.cancelado) return json({ erro: 'Este código está cancelado.' }, 409);
             if (Date.parse(passe.expira) < Date.now()) return json({ erro: 'Este código já venceu.' }, 409);
+            if (env.DB) {
+              try { await env.DB.prepare("DELETE FROM passe_uso WHERE codigo = ? AND tipo = 'ap'").bind(codigo).run(); } catch (e) { console.error('liberar no D1 falhou:', e?.message || e); }
+            }
             if (passe.aparelhos.length) {
               passe.aparelhos = [];
               passe.liberacoes = (passe.liberacoes || 0) + 1;
@@ -989,7 +1027,19 @@ export default {
         let codigo = await env.PASSES.get(chavePg);
         let passe = codigo ? await env.PASSES.get(`passe:${codigo}`, 'json') : null;
         if (!passe) {
-          codigo = novoCodigo();
+          const novo = novoCodigo();
+          codigo = novo;
+          if (env.DB) {
+            try {
+              // a primeira consulta grava; outra ao mesmo tempo não grava e lê o código da primeira
+              await env.DB.prepare('INSERT INTO codigo_pix (pagamento, codigo, criado) VALUES (?, ?, ?) ON CONFLICT (pagamento) DO NOTHING')
+                .bind(String(pg.id), novo, new Date().toISOString()).run();
+              codigo = (await env.DB.prepare('SELECT codigo FROM codigo_pix WHERE pagamento = ?').bind(String(pg.id)).first())?.codigo || novo;
+            } catch (e) { console.error('codigo_pix falhou:', e?.message || e); }
+          }
+          if (codigo !== novo) passe = await env.PASSES.get(`passe:${codigo}`, 'json');
+        }
+        if (!passe) {
           const ap = url.searchParams.get('ap');
           passe = {
             expira: new Date(Date.now() + dias * DIA_MS).toISOString(),
@@ -1012,7 +1062,7 @@ export default {
         const errosCodigo = await errosDeCodigo(env, req);
         if (errosCodigo[1] >= MAX_ERROS_CODIGO) return json(MUITOS_ERROS_CODIGO, 429);
         const passe = await env.PASSES.get(`passe:${codigo}`, 'json');
-        const erro = await conferirCodigo(env, req, passe, b.aparelho, errosCodigo);
+        const erro = await conferirCodigo(env, req, codigo, passe, b.aparelho, errosCodigo);
         if (erro) return json(erro[1], erro[0]);
         if (passe.mudou) { delete passe.mudou; await env.PASSES.put(`passe:${codigo}`, JSON.stringify(passe)); }
         return json(infoPasse(codigo, passe));
@@ -1028,13 +1078,16 @@ export default {
         const errosCodigo = await errosDeCodigo(env, req);
         if (errosCodigo[1] >= MAX_ERROS_CODIGO) return json(MUITOS_ERROS_CODIGO, 429);
         const passe = await env.PASSES.get(`passe:${codigo}`, 'json');
-        const erro = await conferirCodigo(env, req, passe, b.aparelho, errosCodigo);
+        const erro = await conferirCodigo(env, req, codigo, passe, b.aparelho, errosCodigo);
         if (erro) return json(erro[1], erro[0]);
         delete passe.mudou;
         if (passe.usos != null) {
           passe.videos ||= [];
           if (!passe.videos.includes(video)) {
-            if (restam(passe) <= 0) {
+            // vídeos contados antes que a lista lembrasse todos (a lista guarda os últimos VIDEOS_LEMBRADOS)
+            const esquecidos = Math.max(0, (passe.usados || 0) - passe.videos.length);
+            const coube = restam(passe) <= 0 ? false : await reservar(env, codigo, 'video', video, passe.usos - esquecidos, passe.videos);
+            if (coube === false) {
               return json({ erro: `Este código já liberou os ${passe.usos} ${passe.usos === 1 ? 'vídeo' : 'vídeos'} dele.`, esgotado: true, ...infoPasse(codigo, passe), ativo: false }, 403);
             }
             passe.usados = (passe.usados || 0) + 1;
@@ -1057,7 +1110,7 @@ export default {
         const errosCodigo = await errosDeCodigo(env, req);
         if (errosCodigo[1] >= MAX_ERROS_CODIGO) return json(MUITOS_ERROS_CODIGO, 429);
         const passe = await env.PASSES.get(`passe:${codigo}`, 'json');
-        const erro = await conferirCodigo(env, req, passe, b.aparelho, errosCodigo);
+        const erro = await conferirCodigo(env, req, codigo, passe, b.aparelho, errosCodigo);
         if (erro) return json(erro[1], erro[0]);
         if (passe.mudou) { delete passe.mudou; await env.PASSES.put(`passe:${codigo}`, JSON.stringify(passe)); }
         const [status, dados] = await sincronizarHistorico(env, codigo, b, envio);

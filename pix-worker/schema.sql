@@ -103,3 +103,19 @@ CREATE TABLE IF NOT EXISTS rodas (
   PRIMARY KEY (codigo, sig)
 );
 CREATE INDEX IF NOT EXISTS rodas_codigo_atualizado ON rodas (codigo, atualizado, sig);
+
+-- um código Strike por pagamento: a primeira consulta grava, as outras ao mesmo tempo leem o mesmo código
+CREATE TABLE IF NOT EXISTS codigo_pix (
+  pagamento TEXT PRIMARY KEY,            -- id do pagamento no Mercado Pago
+  codigo TEXT NOT NULL,                  -- STRIKE-XXXXXXXXXX
+  criado TEXT NOT NULL
+);
+
+-- celulares (tipo 'ap') e vídeos (tipo 'video') de cada código: o limite é conferido e gravado
+-- numa operação só, então pedidos ao mesmo tempo não passam do limite
+CREATE TABLE IF NOT EXISTS passe_uso (
+  codigo TEXT NOT NULL,
+  tipo TEXT NOT NULL,                    -- ap | video
+  valor TEXT NOT NULL,                   -- id do celular ou do vídeo
+  PRIMARY KEY (codigo, tipo, valor)
+);
