@@ -959,6 +959,10 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
 .cam-pro-lista ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 7px; font-size: .95rem; line-height: 1.3; }
 .cam-pro-lista li { position: relative; padding-left: 24px; }
 .cam-pro-lista li::before { content: '✓'; position: absolute; left: 0; color: #2bb39a; font-weight: 900; }
+.cam-renova { margin: 0; font-size: .9rem; line-height: 1.35; text-align: center; color: #c9dcd8; }
+.cam-renova-nao { background: none; border: 0; padding: 4px; font: inherit; text-decoration: underline; color: inherit; cursor: pointer; }
+.cam-renova-cod { white-space: nowrap; }
+.cam-renova[hidden] { display: none; }
 .cam-pro-obs { margin: 10px 0 0; font-size: .85rem; color: #c9dcd8; }
 .cam-videos[hidden], .cam-depois[hidden], .cam-lembrete[hidden], .cam-lista[hidden] { display: none; }
 .cam-depois { width: 100%; padding: 10px; font-size: .95rem; }

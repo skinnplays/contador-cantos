@@ -80,6 +80,12 @@ export const limitado = (p) => p?.usos != null;
 /** Ainda libera: dentro da validade e, se tiver limite, com vídeo sobrando. */
 export const passeVale = (p, agora = Date.now()) => !!p && Date.parse(p.expira) > agora && !(limitado(p) && !(p.restam > 0));
 
+/** Código guardado que dá para renovar (mais dias no mesmo código); '' se não há. O servidor confere. */
+export const codigoRenovavel = (p) => (p?.codigo && !limitado(p) && !nuncaVence(p.expira) ? p.codigo : '');
+export const DIAS_AVISO_RENOVAR = 7;
+/** Faltando poucos dias, o botão de renovar aparece antes de vencer. */
+export const horaDeRenovar = (p, agora = Date.now()) => !!codigoRenovavel(p) && Date.parse(p.expira) - agora < DIAS_AVISO_RENOVAR * 86_400_000;
+
 /** O código libera o histórico completo enquanto estiver na validade (mesmo o de vídeos contados). */
 export const liberaHistorico = (p, agora = Date.now()) => !!p && Date.parse(p.expira) > agora;
 

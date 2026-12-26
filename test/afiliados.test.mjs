@@ -1076,3 +1076,185 @@ test('segurança: código com muitos vídeos já liberados continua com o limite
   assert.equal(r.filter((x) => x.status === 200).length, 2);
   assert.equal(r.filter((x) => x.status === 403).length, 3);
 });
+
+// ---------- renovação no mesmo código ----------
+const FONE1 = 'aparelho-um-0001';
+const FONE2 = 'aparelho-dois-002';
+const FONE3 = 'aparelho-tres-003';
+const DIA = 86_400_000;
+const ver = (pix, ap = FONE1) => chamar('GET', `/pix/${pix.id}?k=${pix.chave}&ap=${ap}`);
+const passe = (codigo, ap = FONE1) => chamar('POST', '/passe', { corpo: { codigo, aparelho: ap } });
+const gerar = async (extra = {}) => (await chamar('POST', '/pix', { corpo: { produto: 'pacote', ...extra } })).dados;
+async function comprar(extra = {}, ap = FONE1) {
+  const pix = await gerar(extra);
+  aprovar(pix.id);
+  return { pix, ...(await ver(pix, ap)).dados };
+}
+const renovar = (codigo, ap = FONE1) => comprar({ renovar: codigo, aparelho: ap }, ap);
+const avisarPg = (id) => chamar('POST', '/mp/aviso', { origem: null, corpo: { type: 'payment', data: { id } } });
+const estornarPg = async (id) => { pagamentos.get(String(id)).status = 'charged_back'; await avisarPg(id); };
+const dias = (iso) => Math.round((Date.parse(iso) - Date.now()) / DIA);
+const vencer = async (codigo) => {
+  const p = await env.PASSES.get(`passe:${codigo}`, 'json');
+  p.expira = new Date(Date.now() - DIA).toISOString();
+  await env.PASSES.put(`passe:${codigo}`, JSON.stringify(p));
+};
+
+test('renovar antes de vencer soma os dias no mesmo código, e conferir de novo não soma outra vez', async () => {
+  const a = await comprar();
+  const b = await renovar(a.codigo);
+  assert.equal(b.codigo, a.codigo);
+  assert.equal(b.renovado, true);
+  assert.equal(dias(b.expira), 60);
+  for (let i = 0; i < 3; i++) {
+    await ver(b.pix);
+    await ver(a.pix);
+    await avisarPg(b.pix.id);
+    assert.equal((await passe(a.codigo)).dados.expira, b.expira);
+    await chamar('POST', '/historico', { corpo: { codigo: a.codigo, aparelho: FONE1 } });
+    await chamar('POST', '/passe/usar', { corpo: { codigo: a.codigo, aparelho: FONE1, video: 'video-000001' } });
+  }
+  assert.equal((await passe(a.codigo)).dados.expira, b.expira);
+});
+
+test('renovar depois de vencido conta do pagamento e o segundo celular segue sem digitar nada', async () => {
+  const a = await comprar();
+  await passe(a.codigo, FONE2);
+  await vencer(a.codigo);
+  assert.equal((await passe(a.codigo)).status, 410);
+  assert.equal((await passe(a.codigo)).dados.codigo, a.codigo);
+  const b = await renovar(a.codigo);
+  assert.equal(dias(b.expira), 30);
+  assert.equal((await passe(a.codigo, FONE2)).dados.expira, b.expira);
+});
+
+test('pedidos ao mesmo tempo creditam a renovação uma vez só', async () => {
+  const a = await comprar();
+  const pix = await gerar({ renovar: a.codigo, aparelho: FONE1 });
+  aprovar(pix.id);
+  env.PASSES = kvLento(env.PASSES);
+  await Promise.all([...Array(10)].map(() => ver(pix)).concat(avisarPg(pix.id)));
+  await dormir(60);
+  assert.equal(dias((await passe(a.codigo)).dados.expira), 60);
+});
+
+test('o aviso do Mercado Pago renova mesmo com o app fechado', async () => {
+  const a = await comprar();
+  const pix = await gerar({ renovar: a.codigo, aparelho: FONE1 });
+  aprovar(pix.id);
+  await avisarPg(pix.id);
+  assert.equal(dias((await passe(a.codigo)).dados.expira), 60);
+});
+
+test('estorno de uma renovação tira só os dias dela: não dá para derrubar o código de outra pessoa', async () => {
+  const vitima = await comprar();
+  const golpe = await renovar(vitima.codigo, FONE1);
+  await estornarPg(golpe.pix.id);
+  const r = await passe(vitima.codigo);
+  assert.equal(r.status, 200);
+  assert.equal(r.dados.expira, vitima.expira);
+});
+
+test('estorno que chega antes do crédito não deixa creditar depois', async () => {
+  const a = await comprar();
+  const pix = await gerar({ renovar: a.codigo, aparelho: FONE1 });
+  aprovar(pix.id);
+  await estornarPg(pix.id);
+  await ver(pix);
+  pagamentos.get(pix.id).status = 'approved';
+  await ver(pix);
+  assert.equal((await passe(a.codigo)).dados.expira, a.expira);
+});
+
+test('estorno da compra original com renovação paga: ficam só os dias renovados; estornando as duas, acaba', async () => {
+  const a = await comprar();
+  const b = await renovar(a.codigo);
+  await estornarPg(a.pix.id);
+  await estornarPg(a.pix.id);
+  assert.equal(dias((await passe(a.codigo)).dados.expira), 30);
+  await estornarPg(b.pix.id);
+  assert.equal((await passe(a.codigo)).status, 410);
+});
+
+test('não renova cortesia, cancelado nem plano com outro número de celulares', async () => {
+  const cortesia = (await chamar('POST', '/admin/cortesia', { token: ADMIN, corpo: { obs: 'João', dias: 30, aparelhos: null, videos: null } })).dados;
+  const a = await comprar();
+  await chamar('POST', '/admin/codigo/cancelar', { token: ADMIN, corpo: { codigo: a.codigo } });
+  for (const codigo of [cortesia.codigo, a.codigo]) {
+    const r = await gerar({ renovar: codigo, aparelho: FONE1 });
+    assert.equal(r.naoRenova, true, codigo);
+    assert.equal(r.id, undefined);
+  }
+  const b = await comprar();
+  const p = await env.PASSES.get(`passe:${b.codigo}`, 'json');
+  await env.PASSES.put(`passe:${b.codigo}`, JSON.stringify({ ...p, max: 10 }));
+  assert.equal((await gerar({ renovar: b.codigo, aparelho: FONE1 })).naoRenova, true);
+  assert.equal(pagamentos.size, 2);
+});
+
+test('cancelado enquanto pagava: o cliente recebe um código novo, não perde o dinheiro', async () => {
+  const a = await comprar();
+  const pix = await gerar({ renovar: a.codigo, aparelho: FONE1 });
+  await chamar('POST', '/admin/codigo/cancelar', { token: ADMIN, corpo: { codigo: a.codigo } });
+  aprovar(pix.id);
+  const r = (await ver(pix)).dados;
+  assert.ok(r.codigo && r.codigo !== a.codigo);
+  assert.equal(r.renovado, undefined);
+  assert.equal((await ver(pix)).dados.codigo, r.codigo);
+});
+
+test('pagar a renovação não abre vaga para um terceiro celular', async () => {
+  const a = await comprar();
+  await passe(a.codigo, FONE2);
+  const r = await gerar({ renovar: a.codigo, aparelho: FONE3 });
+  assert.equal(r.naoRenova, true);
+  assert.equal((await passe(a.codigo, FONE3)).status, 409);
+});
+
+test('chutar códigos pela renovação também trava', async () => {
+  let ultimo;
+  for (let i = 0; i < 21; i++) ultimo = await chamar('POST', '/pix', { corpo: { produto: 'pacote', renovar: `STRIKE-ZZZZZZZ${String.fromCharCode(65 + i)}22`, aparelho: FONE1 }, ip: '10.0.0.9' });
+  assert.equal(ultimo.status, 429);
+});
+
+test('o vídeo avulso ignora o código guardado', async () => {
+  const a = await comprar();
+  const pix = await gerar({ produto: 'video', renovar: a.codigo, aparelho: FONE1 });
+  assert.equal(pix.renova, undefined);
+});
+
+test('perdeu o celular com o código vencido: o dono libera, e o celular novo renova e entra', async () => {
+  const a = await comprar();
+  await passe(a.codigo, FONE2);
+  await vencer(a.codigo);
+  assert.equal((await gerar({ renovar: a.codigo, aparelho: FONE3 })).naoRenova, true);
+  assert.equal((await chamar('POST', '/admin/codigo/liberar', { token: ADMIN, corpo: { codigo: a.codigo } })).status, 200);
+  const b = await renovar(a.codigo, FONE3);
+  assert.equal(b.codigo, a.codigo);
+  assert.equal((await passe(a.codigo, FONE3)).status, 200);
+});
+
+test('D1 falhando no estorno da compra original não cancela o código renovado', async () => {
+  const a = await comprar();
+  await renovar(a.codigo);
+  const db = env.DB;
+  env.DB = { ...db, prepare: (sql) => { if (sql.startsWith('SELECT 1 AS ok FROM renovacao')) throw new Error('D1 caiu'); return db.prepare(sql); } };
+  pagamentos.get(a.pix.id).status = 'charged_back';
+  assert.equal((await avisarPg(a.pix.id)).status, 500);
+  env.DB = db;
+  assert.equal((await passe(a.codigo)).status, 200);
+  await avisarPg(a.pix.id);
+  assert.equal(dias((await passe(a.codigo)).dados.expira), 30);
+});
+
+test('renovação que virou código novo: estornar o primeiro Pix dele depois de renovado tira os dias dele', async () => {
+  const a = await comprar();
+  const pix = await gerar({ renovar: a.codigo, aparelho: FONE1 });
+  await chamar('POST', '/admin/codigo/cancelar', { token: ADMIN, corpo: { codigo: a.codigo } });
+  aprovar(pix.id);
+  const novo = (await ver(pix)).dados;
+  const b = await renovar(novo.codigo);
+  assert.equal(dias(b.expira), 60);
+  await estornarPg(pix.id);
+  assert.equal(dias((await passe(novo.codigo)).dados.expira), 30);
+});

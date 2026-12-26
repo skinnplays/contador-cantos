@@ -4,7 +4,7 @@ import {
   hostDeTeste, escolherPixApi, pedidoPixTeste, textoLiberar, textoPreviaGratis, lerPrecos,
   mensagemCodigo, novoPendente, lerPendente, situacaoPendente, nuncaVence, limitado, passeVale, textoPasse, textoComprar,
   deveAvisarUso, diaBR, ehRobo,
-} from '../cobranca.js';
+ codigoRenovavel, horaDeRenovar } from '../cobranca.js';
 
 const OFICIAL = 'https://contador-strike-pix.contadorstrike.workers.dev';
 
@@ -190,4 +190,15 @@ test('celulares únicos: avisa uma vez por dia, e de novo só se instalou; robô
   assert.equal(diaBR(Date.parse('2026-12-23T02:59:00Z')), '2026-12-22');
   assert.equal(ehRobo({ userAgent: 'Mozilla/5.0 (compatible; Googlebot/2.1)' }), true);
   assert.equal(ehRobo({ userAgent: 'Mozilla/5.0 (Linux; Android 14) Chrome/140 Mobile' }), false);
+});
+
+test('renovar: só código pago com data, e o botão aparece na última semana', () => {
+  const agora = Date.parse('2026-01-01T00:00:00Z');
+  const p = { codigo: 'STRIKE-ABCDEF', expira: '2026-01-20T00:00:00Z', usos: null };
+  assert.equal(codigoRenovavel(p), 'STRIKE-ABCDEF');
+  assert.equal(codigoRenovavel({ ...p, usos: 2 }), '');
+  assert.equal(codigoRenovavel({ ...p, expira: '2099-12-31T23:59:59.000Z' }), '');
+  assert.equal(codigoRenovavel(null), '');
+  assert.equal(horaDeRenovar(p, agora), false);
+  assert.equal(horaDeRenovar({ ...p, expira: '2026-01-05T00:00:00Z' }, agora), true);
 });

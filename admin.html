@@ -436,7 +436,7 @@
         : c.vencido ? 'vencido' : '<b class="ok">ativo</b>';
       linhas.push(`Código <b class="gold">${esc(c.codigo)}</b> · ${c.cortesia ? `cortesia (${esc(c.obs)})` : esc(nomePlano(c.plano))} · vale até ${c.nuncaVence ? 'nunca vence' : dia(c.expira)}
         · ${c.celulares} de ${c.maxCelulares == null ? '∞' : c.maxCelulares} celulares${c.liberacoes ? ` · celulares liberados ${c.liberacoes}×` : ''} · ${sit}`);
-      if (!c.cancelado && !c.vencido && c.celulares > 0) linhas.push(`<button type="button" class="btn ghost" data-liberar="${esc(c.codigo)}">Liberar celulares</button>`);
+      if (!c.cancelado && !(c.vencido && c.cortesia) && c.celulares > 0) linhas.push(`<button type="button" class="btn ghost" data-liberar="${esc(c.codigo)}">Liberar celulares</button>`);
       linhas.push(c.cancelado
         ? `<button type="button" class="btn ghost" data-reativar="${esc(c.codigo)}">Reativar código</button>`
         : `<button type="button" class="btn" style="background:var(--bad)" data-cancelar-cod="${esc(c.codigo)}">Cancelar código</button>`);

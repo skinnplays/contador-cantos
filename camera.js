@@ -309,6 +309,7 @@ function montar() {
             </ul>
             <p class="cam-pro-obs">Pago uma vez no Pix. Sem renovação automática.</p>
           </div>
+          <p class="cam-renova" hidden>Os planos Pro <b>renovam o seu código <span class="cam-renova-cod"></span></b>: o histórico continua. <button type="button" class="cam-renova-nao">Quero um código novo</button></p>
           <p class="cam-pix-tit cam-pix-escolha">Escolha uma opção:</p>
           <button type="button" class="btn primary cam-plano cam-plano-pacote"><span>⭐ Strike Pro 30 dias<small>vídeos à vontade e histórico completo</small></span><b class="cam-preco-pacote"></b></button>
           <div class="cam-planos-extra"></div>
@@ -359,6 +360,7 @@ function montar() {
   q = {
     canvas: $('.cam-canvas'), stage: $('.cam-stage'), hud: $('.cam-hud'), pvHud: $('.cam-pv-hud'), melhor: $('.cam-melhor'), close: $('.cam-close'), msg: $('.cam-msg'), setup: $('.cam-setup'),
     loja: $('.cam-loja'), lojaInfo: $('.cam-loja-info'), pixEscolha: $('.cam-pix-escolha'),
+    renova: $('.cam-renova'), renovaCod: $('.cam-renova-cod'), renovaNao: $('.cam-renova-nao'),
     bird: $('.cam-bird'), owner: $('.cam-owner'), nomePrevia: $('.cam-nome-previa'), pronto: $('.cam-pronto'),
     limite: $('.cam-limite'), limiteInfo: $('.cam-limite-info'), parar: $('.cam-parar'), janela: $('.cam-janela'), logo: $('.cam-logo'), logoDel: $('.cam-logo-del'), file: $('.cam-file'),
     qual: $('.cam-qual'), rec: $('.cam-rec'), count: $('.cam-count'), plus: $('.cam-plus'), minus: $('.cam-minus'),
@@ -1938,6 +1940,13 @@ function cobrarPix(pend = null, aviso = '', loja = false) {
     let checar = null;
     let planos = null;
     let cobAtual = null; // Pix na tela agora
+    let codigoNovo = false; // a pessoa escolheu (ou só dá) comprar um código novo em vez de renovar
+    const aRenovar = () => (codigoNovo ? '' : CB.codigoRenovavel(lerPasse()));
+    const mostrarRenova = () => {
+      q.renova.hidden = !aRenovar();
+      q.renovaCod.textContent = aRenovar();
+    };
+    q.renovaNao.onclick = () => { codigoNovo = true; mostrarRenova(); };
     const aoVoltar = () => { if (document.visibilityState === 'visible' && checar) { clearTimeout(timer); checar(); } };
     const sair = (ok) => {
       if (acabou) return;
@@ -1972,6 +1981,7 @@ function cobrarPix(pend = null, aviso = '', loja = false) {
       api.track(r.codigo ? 'camera-pacote-pago' : 'camera-pix-pago');
       if (r.codigo) {
         guardarPasse(r.codigo, r.expira);
+        if (r.renovado) conferirPasse(); // celular novo entra no código renovado (com o limite de sempre)
         q.pixAte.textContent = dataCurta(r.expira);
         q.pixCod.textContent = r.codigo;
         q.pixSt.textContent = '';
@@ -2101,6 +2111,12 @@ function cobrarPix(pend = null, aviso = '', loja = false) {
 
     const pagar = async (produto) => {
       if (!planos) return;
+      // a tela anunciou renovação, mas o código saiu do celular nesse meio tempo (cancelado): avisa antes
+      if (produto !== 'video' && !q.renova.hidden && !aRenovar()) {
+        mostrarRenova();
+        escolherDeNovo('Aquele código não vale mais. Se escolher de novo, vai comprar um código novo.');
+        return;
+      }
       api.track(`camera-pix-plano-${produto}`);
       etapa('pagar');
       const escolhido = planos.planos?.find((p) => p.id === produto);
@@ -2118,9 +2134,12 @@ function cobrarPix(pend = null, aviso = '', loja = false) {
         // ref: link de divulgador aberto neste celular (o servidor só considera os últimos 30 dias)
         let ref = null;
         try { ref = JSON.parse(localStorage.getItem('contador-cantos.ref') || 'null'); } catch { /* sem link */ }
-        cob = falso ? falso.cob(produto, valorTela) : await pedir('/pix', { produto, cupom: planos.cupom || '', ref });
+        const renovar = produto === 'video' ? '' : aRenovar();
+        cob = falso ? falso.cob(produto, valorTela) : await pedir('/pix', { produto, cupom: planos.cupom || '', ref, ...(renovar ? { renovar, aparelho: aparelho() } : {}) });
       } catch { /* sem internet */ }
       if (acabou) return;
+      // não vender outro código sem avisar: explica e espera a pessoa escolher de novo
+      if (cob?.naoRenova) { codigoNovo = true; mostrarRenova(); escolherDeNovo(`${cob.erro} Se escolher de novo, vai comprar um código novo.`); return; }
       if (cob?.foraDeVenda) { escolherDeNovo(cob.erro); return; } // o dono tirou o plano da venda
       if (!cob?.id) {
         semInternet = !cob;
@@ -2157,6 +2176,15 @@ function cobrarPix(pend = null, aviso = '', loja = false) {
         setTimeout(() => sair(true), 900);
         return true;
       }
+      // código vencido: guarda para os planos renovarem esse mesmo código
+      if (r?.vencido && r.codigo && !passeAtivo()) {
+        guardarPasse(r.codigo, r.expira);
+        codigoNovo = false;
+        mostrarRenova();
+        q.temCod.open = false;
+        q.pixSt.textContent = 'Este código venceu. Escolha um plano Pro para renovar.';
+        return true;
+      }
       q.pixSt.textContent = r?.erro || 'Sem internet agora. Tente de novo quando tiver sinal.';
       return !!r;
     };
@@ -2176,6 +2204,7 @@ function cobrarPix(pend = null, aviso = '', loja = false) {
 
     q.cupom.value = lerPref(CUPOM_KEY, '');
     q.temCod.open = false;
+    mostrarRenova();
     q.precoVideo.textContent = q.precoPacote.textContent = '…';
     q.planosExtra.replaceChildren();
     q.planoVideo.hidden = loja; // "só este vídeo" não existe antes de gravar
@@ -2284,8 +2313,9 @@ function atualizarLoja() {
   const ativo = passeAtivo();
   q.lojaInfo.hidden = !cobrando() || !ativo;
   if (ativo) q.lojaInfo.textContent = CB.textoPasse(lerPasse());
-  q.loja.hidden = !cobrando() || (ativo && !passeLimitado());
-  q.loja.textContent = CB.textoComprar(precosSalvos()?.pacote);
+  const renovar = ativo && CB.horaDeRenovar(lerPasse());
+  q.loja.hidden = !cobrando() || (ativo && !passeLimitado() && !renovar);
+  q.loja.textContent = renovar ? '⭐ Renovar o Strike Pro (os dias somam)' : CB.textoComprar(precosSalvos()?.pacote);
 }
 
 // Libera esta gravação: código sem limite libera direto; código com limite gasta 1 vídeo

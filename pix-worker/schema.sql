@@ -135,3 +135,14 @@ CREATE TABLE IF NOT EXISTS tentativas (
   n INTEGER NOT NULL,
   expira INTEGER NOT NULL                -- ms: depois disso a linha pode ser apagada
 );
+
+-- renovações: cada Pix que soma dias num código que já existe. A validade do código é calculada a partir
+-- daqui (um registro por pagamento, então nunca soma duas vezes); o estornado deixa de contar.
+CREATE TABLE IF NOT EXISTS renovacao (
+  pagamento TEXT PRIMARY KEY,            -- id do pagamento no Mercado Pago
+  codigo TEXT NOT NULL,                  -- código renovado; '' = não deu para renovar (virou código novo)
+  dias INTEGER NOT NULL,                 -- 0 = só marca o estorno da compra original
+  pago_em INTEGER NOT NULL,              -- ms
+  estornado TEXT
+);
+CREATE INDEX IF NOT EXISTS renovacao_codigo ON renovacao (codigo);

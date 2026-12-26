@@ -10,6 +10,7 @@
 //   POST /passe              ativa/confere um código {codigo, aparelho}
 //   POST /clique             alguém abriu o link de um divulgador {cupom, aparelho}
 //   POST /uso                o app foi aberto hoje neste celular {aparelho, sistema, instalado} (conta celulares únicos)
+//   (renovação: POST /pix com {renovar, aparelho} soma dias no mesmo código; estorno tira só esses dias)
 //   POST /mp/aviso           aviso do Mercado Pago (pagamento mudou): registra a venda
 //   POST /parceiro/entrar    login do divulgador {cupom, senha} -> {token}
 //   GET  /parceiro/painel    números do divulgador (?de=AAAA-MM-DD&ate=AAAA-MM-DD)
@@ -285,6 +286,62 @@ async function registrarVenda(env, { pg, meta, produto }) {
   return (r?.meta?.changes ?? 0) > 0;
 }
 
+// ---------- renovação: o mesmo código ganha mais dias (tabela renovacao no D1) ----------
+// A validade é calculada a partir dos pagamentos, nunca somada por cima: pode rodar quantas vezes for.
+// passe.base guarda a validade da compra original; passe.expira é sempre o resultado da conta.
+async function aplicarRenovacoes(env, codigo, passe) {
+  if (!passe || passe.cortesia || !env.DB) return passe;
+  let linhas = [];
+  try {
+    linhas = (await env.DB.prepare('SELECT pagamento, dias, pago_em, estornado FROM renovacao WHERE codigo = ? ORDER BY pago_em, pagamento').bind(codigo).all()).results;
+  } catch (e) { console.error('renovacao falhou:', e?.message || e); } // vale a última data gravada no passe
+  if (!linhas.length) return passe;
+  const base = passe.base || passe.expira;
+  const baseEstornada = linhas.some((l) => l.pagamento === passe.pagamento && l.estornado);
+  let fim = baseEstornada ? 0 : Date.parse(base);
+  for (const l of linhas) if (!l.estornado) fim = Math.max(fim, l.pago_em) + l.dias * DIA_MS;
+  passe.base = base;
+  passe.expira = new Date(fim || Date.parse(passe.criado) || 0).toISOString();
+  return passe;
+}
+/** O passe do código, já com as renovações pagas. */
+const lerPasse = async (env, codigo) => aplicarRenovacoes(env, codigo, await env.PASSES.get(`passe:${codigo}`, 'json'));
+/** Grava no KV a validade atual (para o painel e para o caso de o D1 falhar depois). */
+async function atualizarPasse(env, codigo) {
+  const passe = await lerPasse(env, codigo);
+  if (passe) await env.PASSES.put(`passe:${codigo}`, JSON.stringify(passe));
+  return passe;
+}
+
+/** Por que este código não pode ser renovado com este plano (null = pode). */
+async function recusaRenovacao(env, codigo, passe, plano) {
+  if (passe.cancelado || (await canceladoNoD1(env, codigo))) return 'Este código foi cancelado.';
+  if (passe.cortesia || passe.usos != null || passe.expira === SEM_VENCIMENTO) return 'Este código não pode ser renovado.';
+  // senão daria para comprar um plano de muitos celulares uma vez e renovar pelo preço do menor
+  if (maxAparelhos(passe) !== plano.aparelhos) return `Este código é de ${maxAparelhos(passe)} celulares e este plano é de ${plano.aparelhos}.`;
+  return null;
+}
+
+/**
+ * Pix de renovação pago: credita os dias uma vez só. Devolve o código renovado, ou '' se não deu
+ * (cancelado enquanto pagava): aí o pagamento ganha um código novo, como uma compra comum.
+ * A decisão fica gravada na primeira vez. Se o D1 falhar, dá erro e o app ou o aviso tentam de novo.
+ */
+async function creditarRenovacao(env, { pg, meta }) {
+  const ler = () => env.DB.prepare('SELECT codigo FROM renovacao WHERE pagamento = ?').bind(String(pg.id)).first();
+  let linha = await ler();
+  if (!linha) {
+    const codigo = normalizarCodigo(meta.renova);
+    const passe = codigo ? await env.PASSES.get(`passe:${codigo}`, 'json') : null;
+    const serve = passe && !passe.cancelado && !passe.cortesia && !(await canceladoNoD1(env, codigo));
+    await env.DB.prepare('INSERT INTO renovacao (pagamento, codigo, dias, pago_em) VALUES (?, ?, ?, ?) ON CONFLICT (pagamento) DO NOTHING')
+      .bind(String(pg.id), serve ? codigo : '', Number(meta.dias), Date.parse(pg.date_approved || '') || Date.now()).run();
+    linha = await ler();
+  }
+  if (linha.codigo) await atualizarPasse(env, linha.codigo);
+  return linha.codigo;
+}
+
 // estorno feito pelo dono (refunded) ou contestação do pagador no banco (charged_back)
 export const ESTORNADO = ['refunded', 'charged_back'];
 
@@ -292,17 +349,37 @@ export const ESTORNADO = ['refunded', 'charged_back'];
  * Pagamento estornado: cancela o código daquela compra e tira a venda das contas (e a comissão
  * do divulgador). Pode rodar várias vezes sem estragar nada. Devolve o código cancelado agora, se havia.
  */
-async function registrarEstorno(env, { pg }) {
+async function registrarEstorno(env, { pg, meta }) {
   if (!ESTORNADO.includes(pg.status)) return null;
   const agora = new Date().toISOString();
   if (env.DB) await env.DB.prepare('UPDATE vendas SET estornado = ? WHERE pagamento = ? AND estornado IS NULL').bind(agora, String(pg.id)).run();
+  // estorno de uma renovação: tira só os dias deste Pix, NUNCA cancela o código (senão qualquer um
+  // renovaria o código de outra pessoa e pediria o dinheiro de volta para derrubar o dela)
+  if (meta?.renova && env.DB && env.PASSES) {
+    await env.DB.prepare(`INSERT INTO renovacao (pagamento, codigo, dias, pago_em, estornado) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (pagamento) DO UPDATE SET estornado = COALESCE(estornado, excluded.estornado)`)
+      .bind(String(pg.id), normalizarCodigo(meta.renova) || '', Number(meta.dias) || 0, Date.parse(pg.date_approved || '') || Date.now(), agora).run();
+    const { codigo: renovado } = await env.DB.prepare('SELECT codigo FROM renovacao WHERE pagamento = ?').bind(String(pg.id)).first();
+    if (renovado) { await atualizarPasse(env, renovado); return null; }
+    // '' = este Pix virou um código novo: segue o estorno comum
+  }
   let codigo = env.PASSES ? await env.PASSES.get(`pg:${pg.id}`) : null;
   if (!codigo && env.DB) {
     try { codigo = (await env.DB.prepare('SELECT codigo FROM codigo_pix WHERE pagamento = ?').bind(String(pg.id)).first())?.codigo || null; } catch { /* tabela ainda não criada */ }
   }
   const motivo = pg.status === 'charged_back' ? 'contestação no banco' : 'estorno';
+  // estornou a compra original de um código que tem renovação paga: cai só a parte da compra
+  if (codigo && env.DB) {
+    // sem try: se o D1 falhar, o aviso responde erro e o Mercado Pago tenta de novo (nunca cancela no escuro)
+    const renovado = await env.DB.prepare('SELECT 1 AS ok FROM renovacao WHERE codigo = ? AND pagamento != ? AND estornado IS NULL').bind(codigo, String(pg.id)).first();
+    if (renovado) {
+      await env.DB.prepare('INSERT INTO renovacao (pagamento, codigo, dias, pago_em, estornado) VALUES (?, ?, 0, 0, ?) ON CONFLICT (pagamento) DO UPDATE SET codigo = excluded.codigo, dias = 0, estornado = COALESCE(estornado, excluded.estornado)').bind(String(pg.id), codigo, agora).run();
+      await atualizarPasse(env, codigo);
+      return null;
+    }
+  }
   if (codigo) await marcarCancelado(env, codigo, agora, motivo);
-  const passe = codigo ? await env.PASSES.get(`passe:${codigo}`, 'json') : null;
+  const passe = codigo ? await lerPasse(env, codigo) : null;
   if (!passe || passe.cancelado) return null;
   passe.cancelado = agora;
   passe.motivo = motivo;
@@ -317,7 +394,7 @@ const resumoPg = ({ pg, produto }) => ({
 });
 /** O que a busca do painel mostra: o código (se houver) e a venda ligada a ele. */
 async function resumoBusca(env, codigo, idPg) {
-  const passe = codigo ? await env.PASSES.get(`passe:${codigo}`, 'json') : null;
+  const passe = codigo ? await lerPasse(env, codigo) : null;
   const venda = idPg && env.DB ? await env.DB.prepare('SELECT cupom, valor, comissao_valor AS comissao, estornado FROM vendas WHERE pagamento = ?').bind(String(idPg)).first() : null;
   return { codigo: passe ? resumoCodigo(codigo, passe) : null, venda };
 }
@@ -670,6 +747,7 @@ export default {
           if (pago) {
             await registrarVenda(env, pago);
             await registrarEstorno(env, pago);
+            if (pago.pg.status === 'approved' && pago.meta.renova && env.DB && env.PASSES) await creditarRenovacao(env, pago);
           }
         } catch (err) {
           console.log('falha no aviso', String(err));
@@ -880,7 +958,7 @@ export default {
             const linhas = (await env.DB.prepare('SELECT codigo, obs, criado FROM cortesias ORDER BY criado DESC LIMIT 300').all()).results;
             const cortesias = [];
             for (const l of linhas) {
-              const passe = await env.PASSES.get(`passe:${l.codigo}`, 'json');
+              const passe = await lerPasse(env, l.codigo);
               if (passe) cortesias.push({ codigo: l.codigo, ...resumoCortesia(l.codigo, passe) });
             }
             return json({ cortesias });
@@ -888,7 +966,7 @@ export default {
           if (rota('POST', '/admin/cortesia/cancelar')) {
             const b = await corpo();
             const codigo = normalizarCodigo(b.codigo);
-            const passe = codigo && env.PASSES ? await env.PASSES.get(`passe:${codigo}`, 'json') : null;
+            const passe = codigo && env.PASSES ? await lerPasse(env, codigo) : null;
             if (!passe?.cortesia) return json({ erro: 'Código cortesia não encontrado.' }, 404);
             passe.cancelado = new Date().toISOString();
             await env.PASSES.put(`passe:${codigo}`, JSON.stringify(passe));
@@ -906,8 +984,11 @@ export default {
             const busca = String(url.searchParams.get('busca') || '').trim();
             const numPix = /^\d{1,20}$/.test(busca) ? busca : '';
             let codigo = numPix ? await env.PASSES.get(`pg:${numPix}`) : normalizarCodigo(busca);
+            if (numPix && !codigo) {
+              try { codigo = (await env.DB.prepare('SELECT codigo FROM renovacao WHERE pagamento = ?').bind(numPix).first())?.codigo || null; } catch { /* tabela ainda não criada */ }
+            }
             if (!numPix && !codigo) return json({ erro: 'Digite o código (STRIKE-XXXXXX) ou o número do Pix.' }, 400);
-            const passe = codigo ? await env.PASSES.get(`passe:${codigo}`, 'json') : null;
+            const passe = codigo ? await lerPasse(env, codigo) : null;
             if (!passe) codigo = null;
             // situação do pagamento no Mercado Pago (para ver se o estorno já entrou)
             const idPg = numPix || passe?.pagamento || '';
@@ -926,7 +1007,7 @@ export default {
             const cancelar = url.pathname.endsWith('/cancelar');
             const b = await corpo();
             const codigo = normalizarCodigo(b.codigo);
-            const passe = codigo && env.PASSES ? await env.PASSES.get(`passe:${codigo}`, 'json') : null;
+            const passe = codigo && env.PASSES ? await lerPasse(env, codigo) : null;
             if (!passe) return json({ erro: 'Código não encontrado.' }, 404);
             if (cancelar) {
               passe.cancelado ||= new Date().toISOString();
@@ -943,10 +1024,11 @@ export default {
           // ao abrir o app. Validade, vídeos usados e histórico na nuvem não mudam.
           if (rota('POST', '/admin/codigo/liberar')) {
             const codigo = normalizarCodigo((await corpo()).codigo);
-            const passe = codigo && env.PASSES ? await env.PASSES.get(`passe:${codigo}`, 'json') : null;
+            const passe = codigo && env.PASSES ? await lerPasse(env, codigo) : null;
             if (!passe) return json({ erro: 'Código não encontrado.' }, 404);
             if (passe.cancelado) return json({ erro: 'Este código está cancelado.' }, 409);
-            if (Date.parse(passe.expira) < Date.now()) return json({ erro: 'Este código já venceu.' }, 409);
+            // vencido e pago também libera: quem perdeu o celular precisa de vaga para renovar
+            if (passe.cortesia && Date.parse(passe.expira) < Date.now()) return json({ erro: 'Este código já venceu.' }, 409);
             if (env.DB) {
               try { await env.DB.prepare("DELETE FROM passe_uso WHERE codigo = ? AND tipo = 'ap'").bind(codigo).run(); } catch (e) { console.error('liberar no D1 falhou:', e?.message || e); }
             }
@@ -1038,6 +1120,26 @@ export default {
         if (!plano) return json({ erro: 'Este plano não está mais à venda. Escolha outra opção.', foraDeVenda: true }, 409);
         const produto = plano.id;
         const valor = plano.preco;
+        // renovação: o Pix soma dias num código que já existe
+        let renova = '';
+        if (b.renovar && plano.dias > 0) {
+          if (!env.DB) return json({ erro: 'Não dá para renovar agora.' }, 503);
+          const nao = (erro, status = 409) => json({ erro, naoRenova: true }, status);
+          const codigo = normalizarCodigo(b.renovar);
+          if (!codigo || !aparelhoOk(b.aparelho)) return nao('Código inválido.', 400);
+          const [chaveErros, erros] = await errosDeCodigo(env, req);
+          if (erros >= MAX_ERROS_CODIGO) return json(MUITOS_ERROS_CODIGO, 429);
+          const passe = await lerPasse(env, codigo);
+          if (!passe) { await somarContador(env, chaveErros, erros); return nao('Código não encontrado.', 404); }
+          const recusa = await recusaRenovacao(env, codigo, passe, plano);
+          if (recusa) return nao(recusa);
+          // celular de fora com o código cheio: pagaria e não conseguiria entrar
+          if (!passe.aparelhos.includes(b.aparelho) && passe.aparelhos.length >= maxAparelhos(passe)) {
+            return nao('Este código já está em uso em outros celulares. Peça ao suporte para liberar.');
+          }
+          await env.DB.prepare('SELECT 1 FROM renovacao LIMIT 1').first(); // sem a tabela, não cobra
+          renova = codigo;
+        }
         // de quem é a venda: cupom válido de divulgador, senão o link aberto nos últimos 30 dias
         // cupom do próprio app (0% de comissão): dá o desconto, mas a venda continua de quem trouxe a pessoa
         let quem = atribuir(parceiro ? pedido : '', b.ref);
@@ -1068,6 +1170,7 @@ export default {
               cupom: plano.dias > 0 ? p.cupom || '' : '',
               parceiro: quem?.cupom || '', origem: quem?.origem || '',
               chave: await sha256(chave),
+              ...(renova ? { renova } : {}),
             },
           }),
         });
@@ -1077,7 +1180,7 @@ export default {
           console.log('erro ao criar pix', r.status, JSON.stringify(pg).slice(0, 500));
           return json({ erro: 'não foi possível gerar o Pix agora' }, 502);
         }
-        return json({ id: String(pg.id), chave, valor, produto, copiaECola: tx.qr_code, qrPng: tx.qr_code_base64, expiraEm: expira.toISOString() });
+        return json({ id: String(pg.id), chave, valor, produto, ...(renova ? { renova } : {}), copiaECola: tx.qr_code, qrPng: tx.qr_code_base64, expiraEm: expira.toISOString() });
       }
 
       // consulta a situação
@@ -1098,10 +1201,20 @@ export default {
         // Quem comprou recupera pelo painel do dono (/admin/codigo, busca pelo número do Pix).
         if (!meta.chave) return json({ status: pg.status, pago, produto, erro: 'Este Pix é antigo. Peça o seu código ao suporte.' });
 
+        if (meta.renova) {
+          if (!env.DB) return json({ erro: 'Não deu para renovar agora.' }, 503);
+          const renovado = await creditarRenovacao(env, achado);
+          if (renovado) {
+            const passe = await lerPasse(env, renovado);
+            // o celular entra pelo /passe, com o limite de sempre: pagar não abre vaga a mais
+            return json({ status: pg.status, pago, produto, codigo: renovado, expira: passe.expira, aparelhos: passe.max || MAX_APARELHOS, renovado: true });
+          }
+        }
+
         // plano com dias pago: um código por pagamento (se já foi gerado, devolve o mesmo)
         const chavePg = `pg:${pg.id}`;
         let codigo = await env.PASSES.get(chavePg);
-        let passe = codigo ? await env.PASSES.get(`passe:${codigo}`, 'json') : null;
+        let passe = codigo ? await lerPasse(env, codigo) : null;
         if (!passe) {
           const novo = novoCodigo();
           codigo = novo;
@@ -1113,7 +1226,7 @@ export default {
               codigo = (await env.DB.prepare('SELECT codigo FROM codigo_pix WHERE pagamento = ?').bind(String(pg.id)).first())?.codigo || novo;
             } catch (e) { console.error('codigo_pix falhou:', e?.message || e); }
           }
-          if (codigo !== novo) passe = await env.PASSES.get(`passe:${codigo}`, 'json');
+          if (codigo !== novo) passe = await lerPasse(env, codigo);
         }
         if (!passe) {
           const ap = url.searchParams.get('ap');
@@ -1137,9 +1250,9 @@ export default {
         if (!aparelhoOk(b.aparelho)) return json({ erro: 'aparelho inválido' }, 400);
         const errosCodigo = await errosDeCodigo(env, req);
         if (errosCodigo[1] >= MAX_ERROS_CODIGO) return json(MUITOS_ERROS_CODIGO, 429);
-        const passe = await env.PASSES.get(`passe:${codigo}`, 'json');
+        const passe = await lerPasse(env, codigo);
         const erro = await conferirCodigo(env, req, codigo, passe, b.aparelho, errosCodigo);
-        if (erro) return json(erro[1], erro[0]);
+        if (erro) return json(erro[1].vencido ? { ...erro[1], codigo } : erro[1], erro[0]);
         if (passe.mudou) { delete passe.mudou; await env.PASSES.put(`passe:${codigo}`, JSON.stringify(passe)); }
         return json(infoPasse(codigo, passe));
       }
@@ -1153,7 +1266,7 @@ export default {
         if (!aparelhoOk(b.aparelho) || !/^[\w-]{6,64}$/.test(video)) return json({ erro: 'dados inválidos' }, 400);
         const errosCodigo = await errosDeCodigo(env, req);
         if (errosCodigo[1] >= MAX_ERROS_CODIGO) return json(MUITOS_ERROS_CODIGO, 429);
-        const passe = await env.PASSES.get(`passe:${codigo}`, 'json');
+        const passe = await lerPasse(env, codigo);
         const erro = await conferirCodigo(env, req, codigo, passe, b.aparelho, errosCodigo);
         if (erro) return json(erro[1], erro[0]);
         delete passe.mudou;
@@ -1185,7 +1298,7 @@ export default {
         if (!envio) return json({ erro: 'dados inválidos' }, 400);
         const errosCodigo = await errosDeCodigo(env, req);
         if (errosCodigo[1] >= MAX_ERROS_CODIGO) return json(MUITOS_ERROS_CODIGO, 429);
-        const passe = await env.PASSES.get(`passe:${codigo}`, 'json');
+        const passe = await lerPasse(env, codigo);
         const erro = await conferirCodigo(env, req, codigo, passe, b.aparelho, errosCodigo);
         if (erro) return json(erro[1], erro[0]);
         if (passe.mudou) { delete passe.mudou; await env.PASSES.put(`passe:${codigo}`, JSON.stringify(passe)); }
