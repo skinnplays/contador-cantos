@@ -674,6 +674,7 @@ function restricoes(id, comZoom) {
 async function ligarCamera() {
   mensagem('Abrindo a câmera…');
   q.rec.disabled = true;
+  api.setMic(true); // antes de pedir o microfone (ver applyTapSound no app.js)
   // Sem filtros de voz: eles cortam o canto da ave achando que é ruído.
   const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
   const salva = lerPref(LENTE_KEY, '');
@@ -818,6 +819,7 @@ async function trocarVideo(id) {
 function pararCamera() {
   stream?.getTracks().forEach((t) => t.stop());
   stream = null;
+  api?.setMic(false); // devolve o som do toque ao modo normal
   track = null;
   ajuste = null;
   aba = '';

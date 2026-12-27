@@ -425,11 +425,13 @@ const SOUND_KEY = 'contador-cantos.som-toque';
 const soundBtn = $('sound');
 let tapSound = typeof navigator.vibrate !== 'function';
 try { const v = localStorage.getItem(SOUND_KEY); if (v !== null) tapSound = v === '1'; } catch { /* sem armazenamento */ }
+let camMic = false; // a câmera está usando o microfone
 function applyTapSound() {
   soundBtn.setAttribute('aria-pressed', String(tapSound));
   soundBtn.setAttribute('aria-label', tapSound ? 'Som do toque ligado' : 'Som do toque desligado');
-  // iPhone no modo silencioso muta o som de sites; "playback" toca mesmo assim
-  try { if (navigator.audioSession) navigator.audioSession.type = tapSound ? 'playback' : 'auto'; } catch { /* sem suporte */ }
+  // iPhone no modo silencioso muta o som de sites; "playback" toca mesmo assim.
+  // Mas em "playback" o iPhone recusa o microfone: com a câmera ligada volta para "auto".
+  try { if (navigator.audioSession) navigator.audioSession.type = tapSound && !camMic ? 'playback' : 'auto'; } catch { /* sem suporte */ }
 }
 applyTapSound();
 soundBtn.addEventListener('click', () => {
@@ -708,6 +710,7 @@ async function abrirCamera(opcoes = {}) {
       setOwner: (v) => { artPrefs.owner = String(v).slice(0, 40); saveArtPrefs(); },
       getSpecies: () => currentSpecies(),
       setQuiet: (v) => { camQuiet = v; },
+      setMic: (v) => { camMic = v; applyTapSound(); },
       track,
       onClose: () => {
         camAberta = false;
