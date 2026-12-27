@@ -125,7 +125,7 @@ let melhor = null; // melhor trecho do tamanho escolhido { ini, fim, n }
 const LIMITE_KEY = 'contador-cantos.camera-limite';
 const LIMITES = [5, 10, 15]; // minutos
 const JANELAS = [60, 120, 180, 300]; // tamanhos de trecho sugeridos (s)
-let limiteMin = 10;
+let limiteMin = 15;
 let janela = 60; // tamanho do melhor trecho (s)
 let evLive = []; // cantos da gravação em andamento (s desde o início do vídeo)
 let editando = false; // a parte de escolher outro trecho está aberta
@@ -632,8 +632,8 @@ export async function openCamera(appApi, opcoes = {}) {
   if (cupomParam) salvarPref(CUPOM_KEY, cupomParam);
   conferirPasse();
   atualizarPrecos();
-  const lim = Number(lerPref(LIMITE_KEY, '10'));
-  limiteMin = LIMITES.includes(lim) ? lim : 10;
+  const lim = Number(lerPref(LIMITE_KEY, '15'));
+  limiteMin = LIMITES.includes(lim) ? lim : 15;
   montar();
   liberarGiro();
   q.bird.value = api.getSession().bird;
